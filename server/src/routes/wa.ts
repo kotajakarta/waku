@@ -32,6 +32,11 @@ const phoneOnlySchema = z.object({
   phone: z.string().trim().min(3),
 });
 
+const presenceSchema = z.object({
+  phone: z.string().trim().min(3),
+  action: z.enum(['start', 'stop']),
+});
+
 const chatPreferencesSchema = z.object({
   isPinned: z.boolean().optional(),
   isArchived: z.boolean().optional(),
@@ -615,6 +620,25 @@ export function createWaRouter(
         req.deviceAccess!.gowaDeviceId,
         String(req.params.messageId ?? ''),
         parsed.data
+      );
+      res.json({ results });
+    }
+  );
+
+  router.post(
+    '/:deviceId/send/presence',
+    requireSendAccess,
+    async (req: Request, res: Response): Promise<void> => {
+      const parsed = presenceSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: 'phone and valid action (start|stop) are required' });
+        return;
+      }
+
+      const results = await gowa.sendChatPresence(
+        req.deviceAccess!.gowaDeviceId,
+        parsed.data.phone,
+        parsed.data.action
       );
       res.json({ results });
     }

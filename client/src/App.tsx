@@ -20,8 +20,17 @@ import {
   FileText,
   Terminal,
   ArrowUpCircle,
+  Bell,
+  BellOff,
 } from 'lucide-react';
-import { api, getStoredToken, setStoredToken } from './lib/api';
+import { api, formatJidLabel, getStoredToken, setStoredToken } from './lib/api';
+import {
+  isNotificationSoundEnabled,
+  playNotificationSound,
+  requestDesktopNotificationPermission,
+  setNotificationSoundEnabled,
+  showDesktopNotification,
+} from './lib/notifications';
 import type {
   ChatItem,
   DeviceStatus,
@@ -62,6 +71,9 @@ export function App() {
   const [messages, setMessages] = useState<MessageItem[]>([]);
   const [senderMap, setSenderMap] = useState<SenderAgentMap>({});
   const [messagesLoading, setMessagesLoading] = useState(false);
+  const [hasMoreMessages, setHasMoreMessages] = useState(false);
+  const [loadingOlder, setLoadingOlder] = useState(false);
+  const [notifSound, setNotifSound] = useState<boolean>(() => isNotificationSoundEnabled());
 
   const [showDeviceModal, setShowDeviceModal] = useState(false);
   const [showAdminModal, setShowAdminModal] = useState(false);
@@ -79,7 +91,14 @@ export function App() {
 
   const prevChatTimesRef = useRef<Map<string, string>>(new Map());
   const selectedChatJidRef = useRef<string | null>(null);
+  const lastReadMessageIdRef = useRef<Map<string, string>>(new Map());
   selectedChatJidRef.current = selectedChat?.jid ?? null;
+
+  useEffect(() => {
+    if (user) {
+      requestDesktopNotificationPermission();
+    }
+  }, [user]);
 
   useEffect(() => {
     document.documentElement.classList.toggle('dark', darkMode);
@@ -140,6 +159,7 @@ export function App() {
         const prevMap = prevChatTimesRef.current;
         const hadBaseline = prevMap.size > 0;
         const newlyUnreadJids: string[] = [];
+        const notifyChats: ChatItem[] = [];
 
         const mergedChats = incomingChats.map((chat) => {
           const prevTime = prevMap.get(chat.jid);
@@ -147,23 +167,40 @@ export function App() {
             hadBaseline &&
             prevTime !== undefined &&
             chat.last_message_time !== prevTime &&
-            selectedChatJidRef.current !== chat.jid;
+            (selectedChatJidRef.current !== chat.jid || document.hidden);
           prevMap.set(chat.jid, chat.last_message_time);
 
           if (hasArrivedNew) {
-            newlyUnreadJids.push(chat.jid);
-            return {
-              ...chat,
-              is_unread: true,
-              marked_unread: true,
-              unread_count: Math.max(chat.unread_count ?? 0, 1),
-            };
+            if (!chat.archived && chat.jid !== 'status@broadcast') {
+              notifyChats.push(chat);
+            }
+            if (selectedChatJidRef.current !== chat.jid) {
+              newlyUnreadJids.push(chat.jid);
+              return {
+                ...chat,
+                is_unread: true,
+                marked_unread: true,
+                unread_count: Math.max(chat.unread_count ?? 0, 1),
+              };
+            }
           }
           return chat;
         });
 
         setChats(mergedChats);
         if (statusRes) setDeviceStatus(statusRes.results);
+
+        if (notifyChats.length > 0) {
+          playNotificationSound();
+          const first = notifyChats[0]!;
+          if (document.hidden || selectedChatJidRef.current !== first.jid) {
+            showDesktopNotification(
+              formatJidLabel(first.jid, first.name),
+              first.last_message || 'Pesan baru masuk',
+              () => setSelectedChat(first)
+            );
+          }
+        }
 
         for (const jid of newlyUnreadJids) {
           void api
@@ -179,20 +216,51 @@ export function App() {
     [activeDevice, searchQuery]
   );
 
+  const PAGE_SIZE = 60;
+
   const fetchMessages = useCallback(
     async (silent = false): Promise<void> => {
       if (!activeDevice || !selectedChat) {
         setMessages([]);
         setSenderMap({});
+        setHasMoreMessages(false);
         return;
       }
       if (!silent) setMessagesLoading(true);
       try {
         const res = await api.getMessages(activeDevice.gowaDeviceId, selectedChat.jid, {
-          limit: 80,
+          limit: PAGE_SIZE,
+          offset: 0,
         });
-        setMessages(res.results?.data ?? []);
-        setSenderMap(res.senderMap ?? {});
+        const incoming = res.results?.data ?? [];
+        const total = res.results?.pagination?.total ?? incoming.length;
+
+        setMessages((prev) => {
+          if (!silent) {
+            return incoming;
+          }
+          // Preserve older paginated messages while merging fresh head page
+          const byId = new Map<string, MessageItem>();
+          for (const m of prev) byId.set(m.id, m);
+          for (const m of incoming) byId.set(m.id, m);
+          return Array.from(byId.values());
+        });
+        setSenderMap((prev) => (silent ? { ...prev, ...(res.senderMap ?? {}) } : (res.senderMap ?? {})));
+        setHasMoreMessages((prev) => (silent ? prev || total > incoming.length : total > incoming.length));
+
+        // Auto mark latest incoming message as read on WhatsApp
+        const latestIncoming = [...incoming]
+          .filter((m) => !m.is_from_me)
+          .sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime())[0];
+        if (latestIncoming && !document.hidden) {
+          const readKey = `${activeDevice.gowaDeviceId}:${selectedChat.jid}`;
+          if (lastReadMessageIdRef.current.get(readKey) !== latestIncoming.id) {
+            lastReadMessageIdRef.current.set(readKey, latestIncoming.id);
+            void api
+              .markMessageRead(activeDevice.gowaDeviceId, latestIncoming.id, selectedChat.jid)
+              .catch(() => undefined);
+          }
+        }
       } catch {
         // Keep previous messages on transient glitch
       } finally {
@@ -201,6 +269,32 @@ export function App() {
     },
     [activeDevice, selectedChat]
   );
+
+  const handleLoadOlderMessages = useCallback(async (): Promise<void> => {
+    if (!activeDevice || !selectedChat || loadingOlder || !hasMoreMessages) return;
+    setLoadingOlder(true);
+    try {
+      const offset = messages.length;
+      const res = await api.getMessages(activeDevice.gowaDeviceId, selectedChat.jid, {
+        limit: PAGE_SIZE,
+        offset,
+      });
+      const older = res.results?.data ?? [];
+      const total = res.results?.pagination?.total ?? 0;
+      setMessages((prev) => {
+        const byId = new Map<string, MessageItem>();
+        for (const m of older) byId.set(m.id, m);
+        for (const m of prev) byId.set(m.id, m);
+        return Array.from(byId.values());
+      });
+      setSenderMap((prev) => ({ ...(res.senderMap ?? {}), ...prev }));
+      setHasMoreMessages(older.length >= PAGE_SIZE && offset + older.length < total);
+    } catch {
+      // ignore transient error
+    } finally {
+      setLoadingOlder(false);
+    }
+  }, [activeDevice, selectedChat, loadingOlder, hasMoreMessages, messages.length]);
 
   useEffect(() => {
     void fetchChatsAndStatus(false);
@@ -430,6 +524,21 @@ export function App() {
               <span className="hidden sm:inline">Chat Baru</span>
             </button>
           )}
+
+          <button
+            type="button"
+            onClick={() => {
+              const next = !notifSound;
+              setNotifSound(next);
+              setNotificationSoundEnabled(next);
+              if (next) requestDesktopNotificationPermission();
+            }}
+            aria-label={notifSound ? 'Matikan suara notifikasi' : 'Aktifkan suara notifikasi'}
+            title={notifSound ? 'Notifikasi suara aktif' : 'Notifikasi suara nonaktif'}
+            className="p-2 rounded-md border border-[var(--border-default)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] transition cursor-pointer"
+          >
+            {notifSound ? <Bell className="h-4 w-4" /> : <BellOff className="h-4 w-4 text-[var(--text-muted)]" />}
+          </button>
 
           <button
             type="button"
@@ -679,10 +788,14 @@ export function App() {
           <div className={`${liveSelectedChat ? 'flex' : 'hidden md:flex'} flex-1 min-w-0 h-full`}>
             <ChatWindow
               activeDevice={activeDevice}
+              chats={chats}
               chat={liveSelectedChat}
               messages={messages}
               senderMap={senderMap}
               loading={messagesLoading}
+              hasMoreMessages={hasMoreMessages}
+              loadingOlder={loadingOlder}
+              onLoadOlderMessages={() => void handleLoadOlderMessages()}
               showInspector={showInspector}
               onToggleInspector={() => setShowInspector((v) => !v)}
               onSaveContact={handleSaveContact}

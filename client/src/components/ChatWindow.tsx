@@ -1,9 +1,12 @@
 import {
+  useCallback,
   useEffect,
   useMemo,
   useRef,
   useState,
   type ChangeEvent,
+  type ClipboardEvent,
+  type DragEvent,
   type KeyboardEvent,
   type MouseEvent,
 } from 'react';
@@ -20,6 +23,7 @@ import {
   RefreshCw,
   CheckCheck,
   ArrowLeft,
+  ArrowDown,
   Download,
   Loader2,
   Copy,
@@ -29,6 +33,10 @@ import {
   Eye,
   Sparkles,
   BookTemplate,
+  Forward,
+  CheckSquare,
+  Check,
+  Upload,
 } from 'lucide-react';
 import type { ChatItem, MessageItem, SenderAgentMap, UserDevice } from '../types/wa';
 import {
@@ -39,21 +47,32 @@ import {
   formatMessageTime,
   getSenderColor,
 } from '../lib/api';
+import { renderWhatsAppText } from '../lib/whatsappFormat';
 import { Avatar } from './Avatar';
+import { EmojiPicker } from './EmojiPicker';
+import { ForwardMessageModal } from './ForwardMessageModal';
 
 const QUICK_REACTIONS = ['👍', '❤️', '😂', '😮', '😢', '🙏'];
-const EMOJI_GRID = [
-  '😀', '😂', '🥰', '😎', '🤔', '😅', '🙌', '👏',
-  '👍', '❤️', '🔥', '🎉', '✅', '🙏', '😢', '😮',
-  '💯', '🚀', '📌', '📞', '📎', '✨', '🤝', '👌',
-];
+const MAX_UPLOAD_BYTES = 25 * 1024 * 1024;
+const MAX_PENDING_FILES = 10;
+
+interface PendingAttachment {
+  id: string;
+  file: File;
+  kind: 'image' | 'file';
+  previewUrl?: string;
+}
 
 interface ChatWindowProps {
   activeDevice: UserDevice | null;
+  chats: ChatItem[];
   chat: ChatItem | null;
   messages: MessageItem[];
   senderMap: SenderAgentMap;
   loading: boolean;
+  hasMoreMessages?: boolean;
+  loadingOlder?: boolean;
+  onLoadOlderMessages?: () => void;
   showInspector: boolean;
   onToggleInspector: () => void;
   onSaveContact: (jid: string, name: string, notes?: string | null) => Promise<void>;
@@ -65,12 +84,41 @@ interface ChatWindowProps {
   onBackMobile: () => void;
 }
 
+function getDraftKey(deviceId: string, chatJid: string): string {
+  return `waku_draft:${deviceId}:${chatJid}`;
+}
+
+function loadDraft(deviceId: string, chatJid: string): string {
+  try {
+    return localStorage.getItem(getDraftKey(deviceId, chatJid)) ?? '';
+  } catch {
+    return '';
+  }
+}
+
+function saveDraft(deviceId: string, chatJid: string, value: string): void {
+  try {
+    const key = getDraftKey(deviceId, chatJid);
+    if (value) {
+      localStorage.setItem(key, value);
+    } else {
+      localStorage.removeItem(key);
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
 export function ChatWindow({
   activeDevice,
+  chats,
   chat,
   messages,
   senderMap,
   loading,
+  hasMoreMessages = false,
+  loadingOlder = false,
+  onLoadOlderMessages,
   showInspector,
   onToggleInspector,
   onSaveContact,
@@ -86,12 +134,9 @@ export function ChatWindow({
   const [replyTo, setReplyTo] = useState<MessageItem | null>(null);
   const [showEmoji, setShowEmoji] = useState(false);
   const [showAttachMenu, setShowAttachMenu] = useState(false);
-  const [pendingFile, setPendingFile] = useState<{
-    file: File;
-    kind: 'image' | 'file';
-    previewUrl?: string;
-  } | null>(null);
+  const [pendingFiles, setPendingFiles] = useState<PendingAttachment[]>([]);
   const [caption, setCaption] = useState('');
+  const [isDragging, setIsDragging] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchText, setSearchText] = useState('');
   const [lightboxMedia, setLightboxMedia] = useState<{
@@ -111,10 +156,25 @@ export function ChatWindow({
   const [quickSaveName, setQuickSaveName] = useState('');
   const [quickSaving, setQuickSaving] = useState(false);
   const [aiDrafting, setAiDrafting] = useState(false);
+  const [showScrollBottom, setShowScrollBottom] = useState(false);
+  const [highlightedMsgId, setHighlightedMsgId] = useState<string | null>(null);
+  const [selectMode, setSelectMode] = useState(false);
+  const [selectedMsgIds, setSelectedMsgIds] = useState<Set<string>>(new Set());
+  const [forwardMessages, setForwardMessages] = useState<MessageItem[] | null>(null);
 
   const bottomRef = useRef<HTMLDivElement | null>(null);
+  const streamRef = useRef<HTMLDivElement | null>(null);
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const imageInputRef = useRef<HTMLInputElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const dragCounterRef = useRef(0);
+  const isNearBottomRef = useRef(true);
+  const prevChatJidRef = useRef<string | null>(null);
+  const typingActiveRef = useRef(false);
+  const lastTypingSentRef = useRef(0);
+  const typingStopTimerRef = useRef<number | null>(null);
+  const pendingFilesRef = useRef<PendingAttachment[]>([]);
+  pendingFilesRef.current = pendingFiles;
 
   const orderedMessages = useMemo(() => {
     const sorted = [...messages].sort(
@@ -130,10 +190,58 @@ export function ChatWindow({
     );
   }, [messages, searchText]);
 
-  useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [chat?.jid, orderedMessages.length]);
+  const messagesById = useMemo(() => {
+    const map = new Map<string, MessageItem>();
+    for (const m of messages) {
+      map.set(m.id, m);
+    }
+    return map;
+  }, [messages]);
 
+  const stopTypingPresence = useCallback(
+    (deviceId?: string, chatJid?: string): void => {
+      if (typingStopTimerRef.current !== null) {
+        window.clearTimeout(typingStopTimerRef.current);
+        typingStopTimerRef.current = null;
+      }
+      if (typingActiveRef.current && deviceId && chatJid) {
+        typingActiveRef.current = false;
+        void api.sendChatPresence(deviceId, chatJid, 'stop').catch(() => undefined);
+      }
+    },
+    []
+  );
+
+  const revokeAllPendingFiles = useCallback((items: PendingAttachment[]): void => {
+    for (const item of items) {
+      if (item.previewUrl) URL.revokeObjectURL(item.previewUrl);
+    }
+  }, []);
+
+  // Scroll to bottom when switching chat or when new messages arrive while user is near bottom
+  useEffect(() => {
+    const chatChanged = prevChatJidRef.current !== (chat?.jid ?? null);
+    prevChatJidRef.current = chat?.jid ?? null;
+    if (chatChanged) {
+      isNearBottomRef.current = true;
+      setShowScrollBottom(false);
+      bottomRef.current?.scrollIntoView({ behavior: 'auto' });
+      return;
+    }
+    if (isNearBottomRef.current && !loadingOlder) {
+      bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
+    }
+  }, [chat?.jid, orderedMessages.length, loadingOlder]);
+
+  // Auto-resize composer textarea
+  useEffect(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = `${Math.min(el.scrollHeight, 136)}px`;
+  }, [text]);
+
+  // Apply external template draft
   useEffect(() => {
     if (!externalDraft || !chat) return;
     const contactName = formatJidLabel(chat.jid, chat.name);
@@ -145,23 +253,62 @@ export function ChatWindow({
     onConsumeExternalDraft?.();
   }, [externalDraft, chat, onConsumeExternalDraft]);
 
+  // Reset per-chat state & restore saved draft when changing active chat
   useEffect(() => {
-    setReplyTo(null);
-    setPendingFile(null);
+    const deviceId = activeDevice?.gowaDeviceId;
+    const chatJid = chat?.jid;
+
+    revokeAllPendingFiles(pendingFilesRef.current);
+    setPendingFiles([]);
     setCaption('');
+    setReplyTo(null);
     setSearchOpen(false);
     setSearchText('');
     setMsgContextMenu(null);
     setQuickSaveOpen(false);
     setQuickSaveName('');
     setErrorMsg('');
-  }, [chat?.jid]);
+    setSelectMode(false);
+    setSelectedMsgIds(new Set());
+    setIsDragging(false);
+    dragCounterRef.current = 0;
 
+    if (deviceId && chatJid) {
+      setText(loadDraft(deviceId, chatJid));
+    } else {
+      setText('');
+    }
+
+    return () => {
+      if (deviceId && chatJid) {
+        stopTypingPresence(deviceId, chatJid);
+      }
+    };
+  }, [activeDevice?.gowaDeviceId, chat?.jid, revokeAllPendingFiles, stopTypingPresence]);
+
+  // Persist draft on text change
   useEffect(() => {
-    if (!msgContextMenu) return;
-    const close = (): void => setMsgContextMenu(null);
+    if (!activeDevice?.gowaDeviceId || !chat?.jid) return;
+    saveDraft(activeDevice.gowaDeviceId, chat.jid, text);
+  }, [activeDevice?.gowaDeviceId, chat?.jid, text]);
+
+  // Cleanup object URLs on unmount
+  useEffect(() => {
+    return () => {
+      revokeAllPendingFiles(pendingFilesRef.current);
+    };
+  }, [revokeAllPendingFiles]);
+
+  // Close context menu / emoji picker on outside click or Escape
+  useEffect(() => {
+    if (!msgContextMenu && !showEmoji && !showAttachMenu) return;
+    const close = (): void => {
+      setMsgContextMenu(null);
+      setShowEmoji(false);
+      setShowAttachMenu(false);
+    };
     const onKeyDown = (e: globalThis.KeyboardEvent): void => {
-      if (e.key === 'Escape') setMsgContextMenu(null);
+      if (e.key === 'Escape') close();
     };
     window.addEventListener('click', close);
     window.addEventListener('keydown', onKeyDown);
@@ -169,7 +316,7 @@ export function ChatWindow({
       window.removeEventListener('click', close);
       window.removeEventListener('keydown', onKeyDown);
     };
-  }, [msgContextMenu]);
+  }, [msgContextMenu, showEmoji, showAttachMenu]);
 
   function handleMessageContextMenu(
     e: MouseEvent<HTMLDivElement>,
@@ -178,11 +325,75 @@ export function ChatWindow({
   ): void {
     e.preventDefault();
     const menuWidth = 230;
-    const menuHeight = 240;
+    const menuHeight = 290;
     const x = Math.min(e.clientX, window.innerWidth - menuWidth - 8);
     const y = Math.min(e.clientY, window.innerHeight - menuHeight - 8);
     setActiveReactionMsgId(null);
     setMsgContextMenu({ msg, downloadSrc, x: Math.max(8, x), y: Math.max(8, y) });
+  }
+
+  function handleStreamScroll(): void {
+    setMsgContextMenu(null);
+    const el = streamRef.current;
+    if (!el) return;
+    const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    const nearBottom = distFromBottom < 200;
+    isNearBottomRef.current = nearBottom;
+    setShowScrollBottom(!nearBottom);
+  }
+
+  function jumpToMessage(targetId: string): void {
+    const el = document.getElementById(`msg-bubble-${targetId}`);
+    if (!el) return;
+    el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    setHighlightedMsgId(targetId);
+    window.setTimeout(() => {
+      setHighlightedMsgId((prev) => (prev === targetId ? null : prev));
+    }, 1600);
+  }
+
+  function enqueueFiles(incoming: FileList | File[], forcedKind?: 'image' | 'file'): void {
+    const arr = Array.from(incoming);
+    if (arr.length === 0) return;
+
+    const oversized = arr.filter((f) => f.size > MAX_UPLOAD_BYTES);
+    const valid = arr.filter((f) => f.size <= MAX_UPLOAD_BYTES);
+    if (oversized.length > 0) {
+      setErrorMsg(
+        `${oversized.length} file melebihi batas 25MB (${oversized.map((f) => f.name).join(', ')}).`
+      );
+    }
+    if (valid.length === 0) return;
+
+    setPendingFiles((prev) => {
+      const remainingSlots = Math.max(0, MAX_PENDING_FILES - prev.length);
+      if (remainingSlots === 0) {
+        setErrorMsg(`Maksimal ${MAX_PENDING_FILES} lampiran sekaligus.`);
+        return prev;
+      }
+      const slice = valid.slice(0, remainingSlots);
+      const added: PendingAttachment[] = slice.map((file, idx) => {
+        const isImg =
+          forcedKind === 'image' ||
+          (forcedKind !== 'file' && file.type.toLowerCase().startsWith('image/'));
+        const kind: 'image' | 'file' = isImg ? 'image' : 'file';
+        return {
+          id: `${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 7)}`,
+          file,
+          kind,
+          previewUrl: kind === 'image' ? URL.createObjectURL(file) : undefined,
+        };
+      });
+      return [...prev, ...added];
+    });
+  }
+
+  function removePendingFile(id: string): void {
+    setPendingFiles((prev) => {
+      const target = prev.find((p) => p.id === id);
+      if (target?.previewUrl) URL.revokeObjectURL(target.previewUrl);
+      return prev.filter((p) => p.id !== id);
+    });
   }
 
   if (!activeDevice || !chat) {
@@ -207,6 +418,89 @@ export function ChatWindow({
   const isNewsletter = chat.jid.endsWith('@newsletter');
   const canSend = activeDevice.canSend;
 
+  function triggerTypingPresence(nextText: string): void {
+    if (!activeDevice || !chat || !canSend) return;
+    if (!nextText.trim()) {
+      stopTypingPresence(activeDevice.gowaDeviceId, chat.jid);
+      return;
+    }
+    const now = Date.now();
+    if (!typingActiveRef.current || now - lastTypingSentRef.current > 4000) {
+      typingActiveRef.current = true;
+      lastTypingSentRef.current = now;
+      void api.sendChatPresence(activeDevice.gowaDeviceId, chat.jid, 'start').catch(() => undefined);
+    }
+    if (typingStopTimerRef.current !== null) {
+      window.clearTimeout(typingStopTimerRef.current);
+    }
+    typingStopTimerRef.current = window.setTimeout(() => {
+      stopTypingPresence(activeDevice.gowaDeviceId, chat.jid);
+    }, 3000);
+  }
+
+  function handleDragEnter(e: DragEvent<HTMLElement>): void {
+    if (!canSend) return;
+    if (!Array.from(e.dataTransfer.types).includes('Files')) return;
+    e.preventDefault();
+    e.stopPropagation();
+    dragCounterRef.current += 1;
+    setIsDragging(true);
+  }
+
+  function handleDragOver(e: DragEvent<HTMLElement>): void {
+    if (!canSend) return;
+    if (!Array.from(e.dataTransfer.types).includes('Files')) return;
+    e.preventDefault();
+    e.stopPropagation();
+    e.dataTransfer.dropEffect = 'copy';
+  }
+
+  function handleDragLeave(e: DragEvent<HTMLElement>): void {
+    if (!canSend) return;
+    e.preventDefault();
+    e.stopPropagation();
+    dragCounterRef.current = Math.max(0, dragCounterRef.current - 1);
+    if (dragCounterRef.current === 0) {
+      setIsDragging(false);
+    }
+  }
+
+  function handleDrop(e: DragEvent<HTMLElement>): void {
+    if (!canSend) return;
+    e.preventDefault();
+    e.stopPropagation();
+    dragCounterRef.current = 0;
+    setIsDragging(false);
+    if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+      enqueueFiles(e.dataTransfer.files);
+    }
+  }
+
+  function handlePaste(e: ClipboardEvent<HTMLTextAreaElement>): void {
+    if (!canSend) return;
+    const files: File[] = [];
+    if (e.clipboardData?.items) {
+      for (const item of Array.from(e.clipboardData.items)) {
+        if (item.kind === 'file') {
+          const f = item.getAsFile();
+          if (f) {
+            const named =
+              f.name && f.name !== 'image.png'
+                ? f
+                : new File([f], `clipboard-${Date.now()}.png`, {
+                    type: f.type || 'image/png',
+                  });
+            files.push(named);
+          }
+        }
+      }
+    }
+    if (files.length > 0) {
+      e.preventDefault();
+      enqueueFiles(files);
+    }
+  }
+
   async function handleSendText(): Promise<void> {
     if (!activeDevice || !chat || !canSend) return;
     const trimmed = text.trim();
@@ -214,6 +508,7 @@ export function ChatWindow({
 
     setSending(true);
     setErrorMsg('');
+    stopTypingPresence(activeDevice.gowaDeviceId, chat.jid);
     try {
       await api.sendMessage(activeDevice.gowaDeviceId, {
         phone: chat.jid,
@@ -221,6 +516,7 @@ export function ChatWindow({
         reply_message_id: replyTo?.id,
       });
       setText('');
+      saveDraft(activeDevice.gowaDeviceId, chat.jid, '');
       setReplyTo(null);
       setShowEmoji(false);
       onMessageSent();
@@ -234,42 +530,40 @@ export function ChatWindow({
   function handleKeyDown(e: KeyboardEvent<HTMLTextAreaElement>): void {
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
-      void handleSendText();
+      if (pendingFiles.length > 0 && !text.trim()) {
+        void handleSendPendingFiles();
+      } else {
+        void handleSendText();
+      }
     }
   }
 
   function handleFileSelected(e: ChangeEvent<HTMLInputElement>, kind: 'image' | 'file'): void {
-    const file = e.target.files?.[0];
+    const files = e.target.files;
+    if (files && files.length > 0) {
+      enqueueFiles(files, kind);
+    }
     e.target.value = '';
-    if (!file) return;
     setShowAttachMenu(false);
-    const previewUrl = kind === 'image' ? URL.createObjectURL(file) : undefined;
-    setPendingFile({ file, kind, previewUrl });
-    setCaption('');
   }
 
-  async function handleSendPendingFile(): Promise<void> {
-    if (!activeDevice || !chat || !pendingFile || sending) return;
+  async function handleSendPendingFiles(): Promise<void> {
+    if (!activeDevice || !chat || pendingFiles.length === 0 || sending) return;
     setSending(true);
     setErrorMsg('');
     try {
-      if (pendingFile.kind === 'image') {
-        await api.sendImage(
-          activeDevice.gowaDeviceId,
-          chat.jid,
-          pendingFile.file,
-          caption || undefined
-        );
-      } else {
-        await api.sendFile(
-          activeDevice.gowaDeviceId,
-          chat.jid,
-          pendingFile.file,
-          caption || undefined
-        );
+      const queue = [...pendingFiles];
+      for (let i = 0; i < queue.length; i += 1) {
+        const item = queue[i]!;
+        const itemCaption = i === 0 && caption.trim() ? caption.trim() : undefined;
+        if (item.kind === 'image') {
+          await api.sendImage(activeDevice.gowaDeviceId, chat.jid, item.file, itemCaption);
+        } else {
+          await api.sendFile(activeDevice.gowaDeviceId, chat.jid, item.file, itemCaption);
+        }
       }
-      if (pendingFile.previewUrl) URL.revokeObjectURL(pendingFile.previewUrl);
-      setPendingFile(null);
+      revokeAllPendingFiles(queue);
+      setPendingFiles([]);
       setCaption('');
       onMessageSent();
     } catch (err) {
@@ -298,6 +592,48 @@ export function ChatWindow({
       onRefreshMessages();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Gagal menghapus pesan');
+    }
+  }
+
+  function toggleSelectMsg(msgId: string): void {
+    setSelectedMsgIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(msgId)) {
+        next.delete(msgId);
+      } else {
+        next.add(msgId);
+      }
+      return next;
+    });
+  }
+
+  const selectedMessages = orderedMessages.filter((m) => selectedMsgIds.has(m.id));
+  const selectedOwnMessages = selectedMessages.filter((m) => m.is_from_me);
+
+  function handleCopySelected(): void {
+    const joined = selectedMessages
+      .map((m) => m.content)
+      .filter(Boolean)
+      .join('\n\n');
+    if (joined) {
+      void navigator.clipboard?.writeText(joined);
+    }
+    setSelectMode(false);
+    setSelectedMsgIds(new Set());
+  }
+
+  async function handleRevokeSelected(): Promise<void> {
+    if (!activeDevice || !chat || !canSend || selectedOwnMessages.length === 0) return;
+    if (!window.confirm(`Hapus ${selectedOwnMessages.length} pesan Anda untuk semua orang?`)) return;
+    try {
+      for (const m of selectedOwnMessages) {
+        await api.revokeMessage(activeDevice.gowaDeviceId, m.id, chat.jid);
+      }
+      setSelectMode(false);
+      setSelectedMsgIds(new Set());
+      onRefreshMessages();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Gagal menghapus pesan terpilih');
     }
   }
 
@@ -331,7 +667,30 @@ export function ChatWindow({
   let lastDateKey = '';
 
   return (
-    <section className="flex-1 flex flex-col h-full min-w-0 bg-[var(--bg-thread)] relative">
+    <section
+      onDragEnter={handleDragEnter}
+      onDragOver={handleDragOver}
+      onDragLeave={handleDragLeave}
+      onDrop={handleDrop}
+      className="flex-1 flex flex-col h-full min-w-0 bg-[var(--bg-thread)] relative"
+    >
+      {/* Drag & Drop Overlay */}
+      {isDragging && canSend && (
+        <div className="absolute inset-0 z-40 bg-slate-950/55 backdrop-blur-[2px] flex items-center justify-center p-6 pointer-events-none">
+          <div className="rounded-2xl border-2 border-dashed border-[var(--primary)] bg-[var(--bg-surface)]/95 px-8 py-7 text-center shadow-2xl max-w-sm">
+            <div className="h-12 w-12 rounded-xl bg-[var(--primary-soft)] text-[var(--primary)] flex items-center justify-center mx-auto mb-3">
+              <Upload className="h-6 w-6" />
+            </div>
+            <div className="text-sm font-semibold text-[var(--text-primary)]">
+              Lepaskan foto atau dokumen di sini
+            </div>
+            <div className="text-xs text-[var(--text-muted)] mt-1">
+              Mendukung beberapa file sekaligus (maks. 25MB per file) untuk dikirim ke {chatTitle}
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Thread Header */}
       <header className="h-[56px] px-4 flex items-center justify-between bg-[var(--bg-surface)] border-b border-[var(--border-default)] shrink-0">
         <div className="flex items-center gap-3 min-w-0">
@@ -482,11 +841,26 @@ export function ChatWindow({
         </div>
       )}
 
-      {/* Messages Stream (Clean Enterprise Canvas) */}
+      {/* Messages Stream */}
       <div
-        className="flex-1 overflow-y-auto px-4 md:px-8 py-5 space-y-2"
-        onScroll={() => setMsgContextMenu(null)}
+        ref={streamRef}
+        className="flex-1 overflow-y-auto px-4 md:px-8 py-5 space-y-2 relative"
+        onScroll={handleStreamScroll}
       >
+        {hasMoreMessages && onLoadOlderMessages && !searchText.trim() && (
+          <div className="flex justify-center pb-3">
+            <button
+              type="button"
+              disabled={loadingOlder}
+              onClick={onLoadOlderMessages}
+              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-[var(--bg-surface)] border border-[var(--border-default)] hover:bg-[var(--bg-hover)] text-xs font-medium text-[var(--text-secondary)] shadow-xs transition cursor-pointer disabled:opacity-60"
+            >
+              {loadingOlder && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+              <span>{loadingOlder ? 'Memuat pesan lama...' : 'Muat pesan lebih lama'}</span>
+            </button>
+          </div>
+        )}
+
         {loading && orderedMessages.length === 0 ? (
           <div className="flex justify-center py-10">
             <span className="px-3.5 py-1.5 rounded-full bg-[var(--bg-surface)] border border-[var(--border-default)] text-xs text-[var(--text-muted)]">
@@ -522,9 +896,14 @@ export function ChatWindow({
                   download: true,
                 })
               : '';
+            const quotedMsg = msg.quoted_message_id
+              ? messagesById.get(msg.quoted_message_id)
+              : undefined;
+            const isSelected = selectedMsgIds.has(msg.id);
+            const isHighlighted = highlightedMsgId === msg.id;
 
             return (
-              <div key={msg.id}>
+              <div key={msg.id} id={`msg-bubble-${msg.id}`}>
                 {showDate && (
                   <div className="flex items-center gap-3 my-4">
                     <div className="flex-1 h-px bg-[var(--border-default)]" />
@@ -535,13 +914,34 @@ export function ChatWindow({
                   </div>
                 )}
 
-                <div className={`flex group ${isOut ? 'justify-end' : 'justify-start'} mb-1.5`}>
+                <div
+                  onClick={() => {
+                    if (selectMode) toggleSelectMsg(msg.id);
+                  }}
+                  className={`flex items-center gap-2 group ${isOut ? 'justify-end' : 'justify-start'} mb-1.5 rounded-lg transition ${
+                    selectMode ? 'cursor-pointer px-1.5 py-0.5 hover:bg-[var(--bg-hover)]/50' : ''
+                  } ${isSelected ? 'bg-[var(--primary-soft)]/70' : ''} ${
+                    isHighlighted ? 'ring-2 ring-[var(--primary)] bg-[var(--primary-soft)]/60 p-1' : ''
+                  }`}
+                >
+                  {selectMode && (
+                    <span
+                      className={`h-4.5 w-4.5 rounded border flex items-center justify-center shrink-0 ${
+                        isSelected
+                          ? 'bg-[var(--primary)] border-[var(--primary)] text-white'
+                          : 'border-[var(--border-default)] bg-[var(--bg-surface)]'
+                      }`}
+                    >
+                      {isSelected && <Check className="h-3 w-3" />}
+                    </span>
+                  )}
+
                   <div className="relative max-w-[82%] md:max-w-[68%]">
                     {/* Hover quick actions */}
-                    {canSend && (
+                    {canSend && !selectMode && (
                       <div
                         className={`opacity-0 group-hover:opacity-100 transition-opacity absolute top-1 z-10 flex items-center gap-0.5 bg-[var(--bg-surface)] border border-[var(--border-default)] rounded-md px-1 py-0.5 shadow-sm ${
-                          isOut ? '-left-24' : '-right-20'
+                          isOut ? '-left-32' : '-right-24'
                         }`}
                       >
                         <button
@@ -551,6 +951,14 @@ export function ChatWindow({
                           className="p-1 rounded hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] cursor-pointer"
                         >
                           <Reply className="h-3.5 w-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setForwardMessages([msg])}
+                          title="Teruskan"
+                          className="p-1 rounded hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] cursor-pointer"
+                        >
+                          <Forward className="h-3.5 w-3.5" />
                         </button>
                         <button
                           type="button"
@@ -595,7 +1003,7 @@ export function ChatWindow({
                       </div>
                     )}
 
-                    {/* Modern Enterprise Message Card */}
+                    {/* Message Bubble */}
                     <div
                       onContextMenu={(e) => handleMessageContextMenu(e, msg, downloadSrc)}
                       className={`rounded-lg px-3.5 py-2 text-[13.8px] leading-[1.45] break-words ${
@@ -611,6 +1019,38 @@ export function ChatWindow({
                         >
                           {senderLabel}
                         </div>
+                      )}
+
+                      {/* Quoted Reply Preview */}
+                      {msg.quoted_message_id && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            if (quotedMsg) jumpToMessage(quotedMsg.id);
+                          }}
+                          className={`w-full text-left rounded-md px-2.5 py-1.5 mb-1.5 border-l-2 text-xs transition ${
+                            quotedMsg ? 'cursor-pointer' : 'cursor-default opacity-80'
+                          } ${
+                            isOut
+                              ? 'bg-black/15 border-orange-300 text-white/90 hover:bg-black/25'
+                              : 'bg-[var(--bg-subtle)] border-[var(--primary)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]'
+                          }`}
+                        >
+                          <div className="font-semibold text-[11px] truncate">
+                            {quotedMsg
+                              ? quotedMsg.is_from_me
+                                ? 'Anda'
+                                : quotedMsg.sender_display_name ||
+                                  quotedMsg.sender_jid.replace(/@.+$/, '')
+                              : 'Membalas pesan'}
+                          </div>
+                          <div className="truncate opacity-85">
+                            {quotedMsg
+                              ? quotedMsg.content || quotedMsg.filename || '[Media]'
+                              : 'Pesan sebelumnya tidak dimuat'}
+                          </div>
+                        </button>
                       )}
 
                       {/* Media Rendering */}
@@ -638,19 +1078,21 @@ export function ChatWindow({
                       {mediaSrc &&
                         !mediaType.includes('once') &&
                         (mediaType.includes('image') || mediaType === 'sticker') && (
-                        <img
-                          src={mediaSrc}
-                          alt={msg.filename || 'media'}
-                          onClick={() =>
-                            setLightboxMedia({
-                              src: mediaSrc,
-                              downloadSrc,
-                              filename: msg.filename,
-                            })
-                          }
-                          className="max-h-72 rounded-md mb-1.5 cursor-pointer object-contain bg-black/10"
-                        />
-                      )}
+                          <img
+                            src={mediaSrc}
+                            alt={msg.filename || 'media'}
+                            onClick={(e) => {
+                              if (selectMode) return;
+                              e.stopPropagation();
+                              setLightboxMedia({
+                                src: mediaSrc,
+                                downloadSrc,
+                                filename: msg.filename,
+                              });
+                            }}
+                            className="max-h-72 rounded-md mb-1.5 cursor-pointer object-contain bg-black/10"
+                          />
+                        )}
 
                       {mediaSrc && !mediaType.includes('once') && mediaType.includes('video') && (
                         <video
@@ -674,6 +1116,7 @@ export function ChatWindow({
                           <a
                             href={downloadSrc}
                             download={msg.filename || true}
+                            onClick={(e) => e.stopPropagation()}
                             className={`flex items-center gap-2.5 p-2.5 rounded-md mb-1.5 transition border ${
                               isOut
                                 ? 'bg-white/10 hover:bg-white/20 border-white/15'
@@ -692,7 +1135,9 @@ export function ChatWindow({
                               {msg.file_length ? (
                                 <div
                                   className={`text-[10px] tabular-nums ${
-                                    isOut ? 'text-[var(--bubble-out-muted)]' : 'text-[var(--text-muted)]'
+                                    isOut
+                                      ? 'text-[var(--bubble-out-muted)]'
+                                      : 'text-[var(--text-muted)]'
                                   }`}
                                 >
                                   {(msg.file_length / 1024).toFixed(1)} KB
@@ -703,9 +1148,11 @@ export function ChatWindow({
                           </a>
                         )}
 
-                      {/* Text Content */}
+                      {/* Formatted WhatsApp Text Content */}
                       {msg.content && (
-                        <div className="whitespace-pre-wrap">{msg.content}</div>
+                        <div className="whitespace-pre-wrap">
+                          {renderWhatsAppText(msg.content, isOut)}
+                        </div>
                       )}
 
                       {/* Footer: Agent Tag + Time */}
@@ -760,207 +1207,324 @@ export function ChatWindow({
         <div ref={bottomRef} />
       </div>
 
-      {/* Pending File Bar */}
-      {pendingFile && (
-        <div className="mx-4 mb-2 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] p-3 flex items-center gap-3 shadow-xs">
-          {pendingFile.previewUrl ? (
-            <img
-              src={pendingFile.previewUrl}
-              alt="preview"
-              className="h-12 w-12 rounded-md object-cover border border-[var(--border-default)]"
-            />
-          ) : (
-            <div className="h-12 w-12 rounded-md bg-[var(--accent-soft)] flex items-center justify-center">
-              <FileText className="h-5 w-5 text-[var(--accent)]" />
-            </div>
-          )}
-          <div className="flex-1 min-w-0">
-            <div className="text-xs font-medium truncate mb-1">{pendingFile.file.name}</div>
-            <input
-              type="text"
-              value={caption}
-              onChange={(e) => setCaption(e.target.value)}
-              placeholder="Tambahkan keterangan (opsional)..."
-              className="w-full rounded-md bg-[var(--bg-subtle)] border border-[var(--border-default)] px-2.5 py-1 text-xs outline-none focus:border-[var(--primary)]"
-            />
+      {/* Floating Scroll-to-Bottom Button */}
+      {showScrollBottom && (
+        <button
+          type="button"
+          onClick={() => {
+            isNearBottomRef.current = true;
+            setShowScrollBottom(false);
+            bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
+          }}
+          aria-label="Ke pesan terbaru"
+          title="Ke pesan terbaru"
+          className="absolute right-6 bottom-28 z-20 h-9 w-9 rounded-full bg-[var(--bg-surface)] border border-[var(--border-default)] shadow-lg flex items-center justify-center text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--primary)] transition cursor-pointer"
+        >
+          <ArrowDown className="h-4 w-4" />
+        </button>
+      )}
+
+      {/* Multi-select Action Bar */}
+      {selectMode && (
+        <div className="px-4 py-2.5 bg-[var(--bg-surface)] border-t border-[var(--border-default)] flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setSelectMode(false);
+                setSelectedMsgIds(new Set());
+              }}
+              className="p-1.5 rounded-md hover:bg-[var(--bg-hover)] text-[var(--text-muted)] cursor-pointer"
+            >
+              <X className="h-4 w-4" />
+            </button>
+            <span className="text-xs font-semibold">
+              {selectedMsgIds.size} pesan dipilih
+            </span>
           </div>
-          <button
-            type="button"
-            onClick={() => {
-              if (pendingFile.previewUrl) URL.revokeObjectURL(pendingFile.previewUrl);
-              setPendingFile(null);
-            }}
-            className="p-1.5 rounded-md hover:bg-[var(--bg-hover)] text-[var(--text-muted)] cursor-pointer"
-          >
-            <X className="h-4 w-4" />
-          </button>
-          <button
-            type="button"
-            disabled={sending}
-            onClick={() => void handleSendPendingFile()}
-            className="px-3.5 py-1.5 rounded-md bg-[var(--primary)] hover:bg-[var(--primary-hover)] text-white font-medium text-xs flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
-          >
-            {sending ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Send className="h-3.5 w-3.5" />}
-            Kirim
-          </button>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              disabled={selectedMessages.length === 0}
+              onClick={handleCopySelected}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-[var(--border-default)] text-xs font-medium hover:bg-[var(--bg-hover)] disabled:opacity-40 cursor-pointer"
+            >
+              <Copy className="h-3.5 w-3.5" />
+              <span>Salin</span>
+            </button>
+            {canSend && (
+              <button
+                type="button"
+                disabled={selectedMessages.length === 0}
+                onClick={() => setForwardMessages(selectedMessages)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-[var(--primary)] hover:bg-[var(--primary-hover)] text-white text-xs font-medium disabled:opacity-40 cursor-pointer"
+              >
+                <Forward className="h-3.5 w-3.5" />
+                <span>Teruskan</span>
+              </button>
+            )}
+            {canSend && selectedOwnMessages.length > 0 && (
+              <button
+                type="button"
+                onClick={() => void handleRevokeSelected()}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-rose-500/10 text-rose-600 dark:text-rose-400 hover:bg-rose-500/20 text-xs font-medium cursor-pointer"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                <span>Hapus ({selectedOwnMessages.length})</span>
+              </button>
+            )}
+          </div>
         </div>
       )}
 
-      {/* Enterprise Slack/Linear-style Composer */}
-      {canSend ? (
-        <div className="px-4 pb-3 pt-2 bg-[var(--bg-surface)] border-t border-[var(--border-default)] relative">
-          {showEmoji && (
-            <div className="absolute bottom-24 left-4 z-30 bg-[var(--bg-surface)] border border-[var(--border-default)] rounded-lg p-2.5 shadow-xl grid grid-cols-8 gap-1">
-              {EMOJI_GRID.map((em) => (
-                <button
-                  key={em}
-                  type="button"
-                  onClick={() => setText((prev) => prev + em)}
-                  className="h-8 w-8 rounded hover:bg-[var(--bg-hover)] text-lg flex items-center justify-center cursor-pointer"
-                >
-                  {em}
-                </button>
-              ))}
-            </div>
-          )}
-
-          {showAttachMenu && (
-            <div className="absolute bottom-24 left-12 z-30 bg-[var(--bg-surface)] border border-[var(--border-default)] rounded-lg py-1.5 shadow-xl w-44">
-              <button
-                type="button"
-                onClick={() => imageInputRef.current?.click()}
-                className="w-full px-3.5 py-2 text-xs font-medium flex items-center gap-2.5 hover:bg-[var(--bg-hover)] cursor-pointer"
+      {/* Pending Multi-File Queue Bar */}
+      {pendingFiles.length > 0 && !selectMode && (
+        <div className="mx-4 mb-2 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] p-3 space-y-2.5 shadow-xs">
+          <div className="flex items-center gap-2 overflow-x-auto pb-1">
+            {pendingFiles.map((item) => (
+              <div
+                key={item.id}
+                className="relative shrink-0 flex items-center gap-2 rounded-md border border-[var(--border-default)] bg-[var(--bg-subtle)] p-1.5 pr-7 max-w-[200px]"
               >
-                <ImageIcon className="h-4 w-4 text-[var(--primary)]" />
-                <span>Foto / Gambar</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => fileInputRef.current?.click()}
-                className="w-full px-3.5 py-2 text-xs font-medium flex items-center gap-2.5 hover:bg-[var(--bg-hover)] cursor-pointer"
-              >
-                <FileText className="h-4 w-4 text-[var(--accent)]" />
-                <span>Dokumen / File</span>
-              </button>
-            </div>
-          )}
-
-          <input
-            ref={imageInputRef}
-            type="file"
-            accept="image/*"
-            className="hidden"
-            onChange={(e) => handleFileSelected(e, 'image')}
-          />
-          <input
-            ref={fileInputRef}
-            type="file"
-            className="hidden"
-            onChange={(e) => handleFileSelected(e, 'file')}
-          />
-
-          <div className="rounded-lg border border-[var(--border-default)] bg-[var(--bg-input)] focus-within:border-[var(--primary)] focus-within:ring-2 focus-within:ring-[var(--primary)]/15 transition overflow-hidden">
-            {replyTo && (
-              <div className="px-3 py-2 bg-[var(--bg-subtle)] border-b border-[var(--border-default)] flex items-center justify-between gap-3">
-                <div className="border-l-2 border-[var(--accent)] pl-2.5 min-w-0 flex-1">
-                  <div className="text-[11px] font-semibold text-[var(--accent)]">
-                    Membalas{' '}
-                    {replyTo.is_from_me ? 'Anda' : replyTo.sender_display_name || replyTo.sender_jid}
+                {item.previewUrl ? (
+                  <img
+                    src={item.previewUrl}
+                    alt={item.file.name}
+                    className="h-10 w-10 rounded object-cover shrink-0 border border-[var(--border-default)]"
+                  />
+                ) : (
+                  <div className="h-10 w-10 rounded bg-[var(--accent-soft)] flex items-center justify-center shrink-0">
+                    <FileText className="h-4 w-4 text-[var(--accent)]" />
                   </div>
-                  <div className="text-xs text-[var(--text-muted)] truncate">
-                    {replyTo.content || replyTo.filename || '[Media]'}
+                )}
+                <div className="min-w-0">
+                  <div className="text-[11px] font-medium truncate">{item.file.name}</div>
+                  <div className="text-[10px] text-[var(--text-muted)] tabular-nums">
+                    {(item.file.size / 1024).toFixed(1)} KB
                   </div>
                 </div>
                 <button
                   type="button"
-                  onClick={() => setReplyTo(null)}
-                  className="p-1 rounded hover:bg-[var(--bg-hover)] cursor-pointer"
+                  onClick={() => removePendingFile(item.id)}
+                  aria-label="Hapus lampiran"
+                  className="absolute top-1 right-1 p-0.5 rounded hover:bg-[var(--bg-hover)] text-[var(--text-muted)] cursor-pointer"
                 >
                   <X className="h-3.5 w-3.5" />
                 </button>
               </div>
-            )}
+            ))}
+          </div>
 
-            <textarea
-              rows={2}
-              value={text}
-              onChange={(e) => setText(e.target.value)}
-              onKeyDown={handleKeyDown}
-              placeholder="Tulis balasan... (Enter kirim, Shift+Enter baris baru)"
-              className="w-full resize-none bg-transparent px-3.5 pt-2.5 pb-1 text-sm outline-none max-h-32 leading-5 placeholder:text-[var(--text-muted)]"
+          <div className="flex items-center gap-2">
+            <input
+              type="text"
+              value={caption}
+              onChange={(e) => setCaption(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  void handleSendPendingFiles();
+                }
+              }}
+              placeholder="Tambahkan keterangan (opsional) — tekan Enter untuk kirim..."
+              className="flex-1 rounded-md bg-[var(--bg-subtle)] border border-[var(--border-default)] px-2.5 py-1.5 text-xs outline-none focus:border-[var(--primary)]"
             />
-
-            <div className="px-2.5 py-1.5 flex items-center justify-between border-t border-[var(--border-default)]/60 bg-[var(--bg-subtle)]/40">
-              <div className="flex items-center gap-1">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setShowEmoji((v) => !v);
-                    setShowAttachMenu(false);
-                  }}
-                  aria-label="Emoji"
-                  className="p-1.5 rounded-md text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] cursor-pointer"
-                >
-                  <Smile className="h-4 w-4" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setShowAttachMenu((v) => !v);
-                    setShowEmoji(false);
-                  }}
-                  aria-label="Lampirkan file"
-                  className="p-1.5 rounded-md text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] cursor-pointer"
-                >
-                  <Paperclip className="h-4 w-4" />
-                </button>
-                <button
-                  type="button"
-                  onClick={onOpenTemplates}
-                  title="Sisipkan Template Chat"
-                  className="px-2 py-1 rounded-md text-[11px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] inline-flex items-center gap-1 cursor-pointer"
-                >
-                  <BookTemplate className="h-3.5 w-3.5 text-[var(--primary)]" />
-                  <span className="hidden sm:inline">Template</span>
-                </button>
-                <button
-                  type="button"
-                  disabled={aiDrafting}
-                  onClick={() => void handleAiDraftReply()}
-                  title={text.trim() ? 'Rapikan pesan dengan AI CLI' : 'Buat draf balasan dengan AI CLI'}
-                  className="px-2 py-1 rounded-md text-[11px] font-medium bg-[var(--accent-soft)] text-[var(--accent)] hover:bg-[var(--accent)] hover:text-white inline-flex items-center gap-1 transition cursor-pointer disabled:opacity-50"
-                >
-                  {aiDrafting ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                  ) : (
-                    <Sparkles className="h-3.5 w-3.5" />
-                  )}
-                  <span className="hidden sm:inline">
-                    {text.trim() ? 'Rapikan AI' : 'Bantu AI'}
-                  </span>
-                </button>
-              </div>
-
-              <button
-                type="button"
-                disabled={sending || !text.trim()}
-                onClick={() => void handleSendText()}
-                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-md bg-[var(--primary)] hover:bg-[var(--primary-hover)] text-white text-xs font-medium transition disabled:opacity-40 cursor-pointer"
-              >
-                {sending ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                ) : (
-                  <Send className="h-3.5 w-3.5" />
-                )}
-                <span>Kirim</span>
-              </button>
-            </div>
+            <button
+              type="button"
+              onClick={() => {
+                revokeAllPendingFiles(pendingFiles);
+                setPendingFiles([]);
+                setCaption('');
+              }}
+              className="px-2.5 py-1.5 rounded-md border border-[var(--border-default)] hover:bg-[var(--bg-hover)] text-xs text-[var(--text-muted)] cursor-pointer"
+            >
+              Batal
+            </button>
+            <button
+              type="button"
+              disabled={sending}
+              onClick={() => void handleSendPendingFiles()}
+              className="px-3.5 py-1.5 rounded-md bg-[var(--primary)] hover:bg-[var(--primary-hover)] text-white font-medium text-xs flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+            >
+              {sending ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Send className="h-3.5 w-3.5" />
+              )}
+              <span>Kirim ({pendingFiles.length})</span>
+            </button>
           </div>
         </div>
-      ) : (
-        <div className="px-4 py-3 bg-[var(--bg-surface)] border-t border-[var(--border-default)] text-center text-xs text-[var(--text-muted)]">
-          Mode baca saja (Read-only). Hubungi Admin untuk izin mengirim pesan pada perangkat ini.
-        </div>
+      )}
+
+      {/* Composer */}
+      {!selectMode && (
+        canSend ? (
+          <div className="px-4 pb-3 pt-2 bg-[var(--bg-surface)] border-t border-[var(--border-default)] relative">
+            {showEmoji && (
+              <EmojiPicker
+                onSelect={(em) => setText((prev) => prev + em)}
+                onClose={() => setShowEmoji(false)}
+              />
+            )}
+
+            {showAttachMenu && (
+              <div
+                onClick={(e) => e.stopPropagation()}
+                className="absolute bottom-24 left-12 z-30 bg-[var(--bg-surface)] border border-[var(--border-default)] rounded-lg py-1.5 shadow-xl w-44"
+              >
+                <button
+                  type="button"
+                  onClick={() => imageInputRef.current?.click()}
+                  className="w-full px-3.5 py-2 text-xs font-medium flex items-center gap-2.5 hover:bg-[var(--bg-hover)] cursor-pointer"
+                >
+                  <ImageIcon className="h-4 w-4 text-[var(--primary)]" />
+                  <span>Foto / Gambar</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  className="w-full px-3.5 py-2 text-xs font-medium flex items-center gap-2.5 hover:bg-[var(--bg-hover)] cursor-pointer"
+                >
+                  <FileText className="h-4 w-4 text-[var(--accent)]" />
+                  <span>Dokumen / File</span>
+                </button>
+              </div>
+            )}
+
+            <input
+              ref={imageInputRef}
+              type="file"
+              accept="image/*"
+              multiple
+              className="hidden"
+              onChange={(e) => handleFileSelected(e, 'image')}
+            />
+            <input
+              ref={fileInputRef}
+              type="file"
+              multiple
+              className="hidden"
+              onChange={(e) => handleFileSelected(e, 'file')}
+            />
+
+            <div className="rounded-lg border border-[var(--border-default)] bg-[var(--bg-input)] focus-within:border-[var(--primary)] focus-within:ring-2 focus-within:ring-[var(--primary)]/15 transition overflow-hidden">
+              {replyTo && (
+                <div className="px-3 py-2 bg-[var(--bg-subtle)] border-b border-[var(--border-default)] flex items-center justify-between gap-3">
+                  <div className="border-l-2 border-[var(--accent)] pl-2.5 min-w-0 flex-1">
+                    <div className="text-[11px] font-semibold text-[var(--accent)]">
+                      Membalas{' '}
+                      {replyTo.is_from_me
+                        ? 'Anda'
+                        : replyTo.sender_display_name || replyTo.sender_jid}
+                    </div>
+                    <div className="text-xs text-[var(--text-muted)] truncate">
+                      {replyTo.content || replyTo.filename || '[Media]'}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setReplyTo(null)}
+                    className="p-1 rounded hover:bg-[var(--bg-hover)] cursor-pointer"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              )}
+
+              <textarea
+                ref={textareaRef}
+                rows={1}
+                value={text}
+                onChange={(e) => {
+                  const nextVal = e.target.value;
+                  setText(nextVal);
+                  triggerTypingPresence(nextVal);
+                }}
+                onKeyDown={handleKeyDown}
+                onPaste={handlePaste}
+                placeholder="Tulis pesan, paste gambar (Ctrl+V), atau seret file ke sini... (Enter kirim, Shift+Enter baris baru)"
+                className="w-full resize-none bg-transparent px-3.5 pt-2.5 pb-1.5 text-sm outline-none min-h-[42px] max-h-[136px] leading-5 placeholder:text-[var(--text-muted)]"
+              />
+
+              <div className="px-2.5 py-1.5 flex items-center justify-between border-t border-[var(--border-default)]/60 bg-[var(--bg-subtle)]/40">
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setShowEmoji((v) => !v);
+                      setShowAttachMenu(false);
+                    }}
+                    aria-label="Emoji"
+                    className="p-1.5 rounded-md text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] cursor-pointer"
+                  >
+                    <Smile className="h-4 w-4" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setShowAttachMenu((v) => !v);
+                      setShowEmoji(false);
+                    }}
+                    aria-label="Lampirkan file"
+                    className="p-1.5 rounded-md text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] cursor-pointer"
+                  >
+                    <Paperclip className="h-4 w-4" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={onOpenTemplates}
+                    title="Sisipkan Template Chat"
+                    className="px-2 py-1 rounded-md text-[11px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    <BookTemplate className="h-3.5 w-3.5 text-[var(--primary)]" />
+                    <span className="hidden sm:inline">Template</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={aiDrafting}
+                    onClick={() => void handleAiDraftReply()}
+                    title={
+                      text.trim()
+                        ? 'Rapikan pesan dengan AI CLI'
+                        : 'Buat draf balasan dengan AI CLI'
+                    }
+                    className="px-2 py-1 rounded-md text-[11px] font-medium bg-[var(--accent-soft)] text-[var(--accent)] hover:bg-[var(--accent)] hover:text-white inline-flex items-center gap-1 transition cursor-pointer disabled:opacity-50"
+                  >
+                    {aiDrafting ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Sparkles className="h-3.5 w-3.5" />
+                    )}
+                    <span className="hidden sm:inline">
+                      {text.trim() ? 'Rapikan AI' : 'Bantu AI'}
+                    </span>
+                  </button>
+                </div>
+
+                <button
+                  type="button"
+                  disabled={sending || !text.trim()}
+                  onClick={() => void handleSendText()}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-md bg-[var(--primary)] hover:bg-[var(--primary-hover)] text-white text-xs font-medium transition disabled:opacity-40 cursor-pointer"
+                >
+                  {sending ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Send className="h-3.5 w-3.5" />
+                  )}
+                  <span>Kirim</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        ) : (
+          <div className="px-4 py-3 bg-[var(--bg-surface)] border-t border-[var(--border-default)] text-center text-xs text-[var(--text-muted)]">
+            Mode baca saja (Read-only). Hubungi Admin untuk izin mengirim pesan pada perangkat ini.
+          </div>
+        )
       )}
 
       {/* Message Right-Click Context Menu */}
@@ -1001,6 +1565,33 @@ export function ChatWindow({
               <span>Balas pesan</span>
             </button>
           )}
+
+          {canSend && (
+            <button
+              type="button"
+              onClick={() => {
+                setForwardMessages([msgContextMenu.msg]);
+                setMsgContextMenu(null);
+              }}
+              className="w-full px-3.5 py-2 text-left flex items-center gap-2.5 hover:bg-[var(--bg-hover)] transition cursor-pointer"
+            >
+              <Forward className="h-3.5 w-3.5 text-[var(--accent)]" />
+              <span>Teruskan pesan</span>
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={() => {
+              setSelectMode(true);
+              setSelectedMsgIds(new Set([msgContextMenu.msg.id]));
+              setMsgContextMenu(null);
+            }}
+            className="w-full px-3.5 py-2 text-left flex items-center gap-2.5 hover:bg-[var(--bg-hover)] transition cursor-pointer"
+          >
+            <CheckSquare className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
+            <span>Pilih pesan</span>
+          </button>
 
           {msgContextMenu.msg.content && (
             <button
@@ -1046,6 +1637,21 @@ export function ChatWindow({
             </>
           )}
         </div>
+      )}
+
+      {/* Forward Message Modal */}
+      {forwardMessages && (
+        <ForwardMessageModal
+          deviceId={activeDevice.gowaDeviceId}
+          chats={chats}
+          messages={forwardMessages}
+          onClose={() => setForwardMessages(null)}
+          onForwarded={() => {
+            setSelectMode(false);
+            setSelectedMsgIds(new Set());
+            onMessageSent();
+          }}
+        />
       )}
 
       {/* Lightbox */}

@@ -261,6 +261,7 @@ function setupGowaTestApp(): {
     reactMessage: async () => ({ status: 'ok' }),
     revokeMessage: async () => ({ status: 'ok' }),
     markMessageRead: async () => ({ status: 'ok' }),
+    sendChatPresence: async () => ({ status: 'ok' }),
     getContacts: async () => ({
       data: [{ jid: '628123456@s.whatsapp.net', name: 'Hc Lukman H. SIT' }],
     }),
@@ -519,5 +520,28 @@ describe('GOWA Proxy, IDOR & SSRF Guards', () => {
       (c) => c.jid === '628123456@s.whatsapp.net'
     );
     expect(inDir?.name).toBe('Budi VIP Client');
+  });
+
+  it('sends typing presence for authorized sender and blocks read-only user or invalid action', async () => {
+    const adminToken = await loginAs('admin', 'Admin123!');
+    const viewerToken = await loginAs('viewer', 'Viewer123!');
+
+    const okRes = await request(app)
+      .post('/api/wa/dev-main/send/presence')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ phone: '628123456@s.whatsapp.net', action: 'start' });
+    expect(okRes.status).toBe(200);
+
+    const badRes = await request(app)
+      .post('/api/wa/dev-main/send/presence')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ phone: '628123456@s.whatsapp.net', action: 'invalid' });
+    expect(badRes.status).toBe(400);
+
+    const forbiddenRes = await request(app)
+      .post('/api/wa/dev-main/send/presence')
+      .set('Authorization', `Bearer ${viewerToken}`)
+      .send({ phone: '628123456@s.whatsapp.net', action: 'start' });
+    expect(forbiddenRes.status).toBe(403);
   });
 });

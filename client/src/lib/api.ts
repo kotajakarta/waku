@@ -379,6 +379,31 @@ export const api = {
     );
   },
 
+  async markMessageRead(
+    deviceId: string,
+    messageId: string,
+    phone: string
+  ): Promise<{ results: unknown }> {
+    return apiFetch(
+      `/api/wa/${encodeURIComponent(deviceId)}/messages/${encodeURIComponent(messageId)}/read`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ phone }),
+      }
+    );
+  },
+
+  async sendChatPresence(
+    deviceId: string,
+    phone: string,
+    action: 'start' | 'stop'
+  ): Promise<{ results: unknown }> {
+    return apiFetch(`/api/wa/${encodeURIComponent(deviceId)}/send/presence`, {
+      method: 'POST',
+      body: JSON.stringify({ phone, action }),
+    });
+  },
+
   async getContacts(deviceId: string): Promise<{ results: { data: ContactItem[] } }> {
     return apiFetch(`/api/wa/${encodeURIComponent(deviceId)}/contacts`);
   },
