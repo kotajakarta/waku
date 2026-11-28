@@ -6,6 +6,7 @@ const { contextBridge, ipcRenderer } = require('electron');
 if (window.location.protocol === 'file:') {
   contextBridge.exposeInMainWorld('wakuSetup', {
     getDefaults: () => ipcRenderer.invoke('waku:get-setup-defaults'),
+    testPostgres: (payload) => ipcRenderer.invoke('waku:test-postgres', payload),
     saveAndStart: (payload) => ipcRenderer.invoke('waku:save-and-start', payload),
     unlockVault: (payload) => ipcRenderer.invoke('waku:unlock-vault', payload),
   });

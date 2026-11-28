@@ -515,6 +515,90 @@ ipcMain.handle('waku:get-setup-defaults', () => {
   };
 });
 
+ipcMain.handle('waku:test-postgres', async (_event, payload) => {
+  const databaseUrl = typeof payload?.databaseUrl === 'string' ? payload.databaseUrl.trim() : '';
+  if (
+    (!databaseUrl.startsWith('postgresql://') && !databaseUrl.startsWith('postgres://')) ||
+    /[\r\n]/.test(databaseUrl)
+  ) {
+    return {
+      ok: false,
+      error: 'DATABASE_URL tidak valid (harus diawali postgresql:// atau postgres://).',
+    };
+  }
+
+  const serverScript = resolveUnpackedPath('server.cjs');
+  const prismaEngine = resolvePrismaWinEngine();
+  const childEnv = {
+    ...process.env,
+    DATABASE_URL: databaseUrl,
+  };
+  if (prismaEngine) {
+    childEnv.PRISMA_QUERY_ENGINE_LIBRARY = prismaEngine;
+  }
+
+  return new Promise((resolve) => {
+    let stdoutLog = '';
+    let stderrLog = '';
+    let settled = false;
+
+    const finish = (result) => {
+      if (!settled) {
+        settled = true;
+        resolve(result);
+      }
+    };
+
+    const proc = utilityProcess.fork(serverScript, ['--check-db'], {
+      cwd: os.tmpdir(),
+      env: childEnv,
+      stdio: 'pipe',
+    });
+
+    const timer = setTimeout(() => {
+      try {
+        proc.kill();
+      } catch {
+        // ignore
+      }
+      finish({
+        ok: false,
+        error: 'Koneksi ke PostgreSQL timeout (12 detik). Periksa host, port, dan firewall.',
+      });
+    }, 12_000);
+
+    proc.stdout?.on('data', (chunk) => {
+      stdoutLog += chunk.toString('utf8');
+    });
+    proc.stderr?.on('data', (chunk) => {
+      stderrLog += chunk.toString('utf8');
+    });
+    proc.on('exit', () => {
+      clearTimeout(timer);
+      const lines = stdoutLog
+        .split(/\r?\n/)
+        .map((l) => l.trim())
+        .filter(Boolean);
+      for (let i = lines.length - 1; i >= 0; i -= 1) {
+        try {
+          const parsed = JSON.parse(lines[i]);
+          if (typeof parsed?.ok === 'boolean') {
+            finish(parsed);
+            return;
+          }
+        } catch {
+          // continue scanning
+        }
+      }
+      const fallbackErr = stderrLog.trim().slice(0, 280);
+      finish({
+        ok: false,
+        error: fallbackErr || 'Gagal memeriksa koneksi ke PostgreSQL.',
+      });
+    });
+  });
+});
+
 ipcMain.handle('waku:unlock-vault', async (_event, payload) => {
   const passphrase = typeof payload?.passphrase === 'string' ? payload.passphrase : '';
   if (passphrase.length < 8) {
@@ -759,49 +843,20 @@ ipcMain.handle('waku:save-and-start', async (_event, payload) => {
 
   try {
     const statusRes = await httpJson('GET', `http://127.0.0.1:${port}/api/auth/setup-status`);
-    const needsSetup = Boolean(statusRes.data?.needsSetup);
-
-    if (needsSetup) {
-      if (!adminName || adminUsername.length < 3 || adminPassword.length < 6) {
-        stopBackendSync();
-        return {
-          ok: false,
-          error:
-            'Database belum memiliki akun. Isi Nama Lengkap, Username (min 3 karakter), dan Password Admin (min 6 karakter).',
-        };
-      }
-
-      const setupBody = {
-        name: adminName,
-        username: adminUsername,
-        email: adminEmail || undefined,
-        password: adminPassword,
-        ...(gowaBaseUrl
-          ? {
-              gowa: {
-                baseUrl: gowaBaseUrl,
-                username: typeof gowa.username === 'string' ? gowa.username.trim() : '',
-                password: typeof gowa.password === 'string' ? gowa.password : '',
-                deviceId: typeof gowa.deviceId === 'string' ? gowa.deviceId.trim() : '',
-              },
-            }
-          : {}),
+    if (statusRes.status >= 400) {
+      stopBackendSync();
+      return {
+        ok: false,
+        error:
+          statusRes.data?.error ||
+          'Database terhubung tetapi tabel aplikasi belum siap. Pastikan schema PostgreSQL sudah dimigrasi.',
       };
-
-      const setupRes = await httpJson('POST', `http://127.0.0.1:${port}/api/auth/setup`, setupBody);
-      if (setupRes.status >= 400) {
-        stopBackendSync();
-        return {
-          ok: false,
-          error: setupRes.data?.error || 'Gagal membuat akun admin pertama.',
-        };
-      }
     }
   } catch (err) {
     stopBackendSync();
     return {
       ok: false,
-      error: `Gagal menyelesaikan setup awal: ${err instanceof Error ? err.message : String(err)}`,
+      error: `Gagal memeriksa status database: ${err instanceof Error ? err.message : String(err)}`,
     };
   }
 

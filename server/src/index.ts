@@ -90,7 +90,60 @@ async function bootstrap(): Promise<void> {
   });
 }
 
-bootstrap().catch((err: unknown) => {
-  console.error('Failed to start server:', err);
-  process.exit(1);
-});
+function sanitizeDbError(err: unknown): string {
+  const raw = err instanceof Error ? err.message : String(err);
+  const cleaned = raw
+    .replace(/postgres(?:ql)?:\/\/[^\s"'`]+/gi, 'postgresql://***')
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  const meaningful =
+    cleaned.find((line) =>
+      /can't reach database server|authentication failed|password authentication|does not exist|timeout|econnrefused|enotfound|ssl|tls/i.test(
+        line
+      )
+    ) ||
+    cleaned[cleaned.length - 1] ||
+    'Gagal terhubung ke database PostgreSQL.';
+  return meaningful.slice(0, 280);
+}
+
+async function runDbCheck(): Promise<void> {
+  configurePackagedPrismaEngine();
+  const dbUrl = (process.env.DATABASE_URL ?? '').trim();
+  if (!dbUrl.startsWith('postgresql://') && !dbUrl.startsWith('postgres://')) {
+    console.log(
+      JSON.stringify({
+        ok: false,
+        error: 'DATABASE_URL tidak valid (harus diawali postgresql:// atau postgres://).',
+      })
+    );
+    process.exit(1);
+  }
+
+  const prisma = getPrisma();
+  try {
+    await prisma.$queryRawUnsafe('SELECT 1');
+    try {
+      const userCount = await prisma.user.count();
+      console.log(JSON.stringify({ ok: true, schemaReady: true, userCount }));
+    } catch {
+      console.log(JSON.stringify({ ok: true, schemaReady: false, userCount: 0 }));
+    }
+    await prisma.$disconnect();
+    process.exit(0);
+  } catch (err: unknown) {
+    console.log(JSON.stringify({ ok: false, error: sanitizeDbError(err) }));
+    await prisma.$disconnect().catch(() => undefined);
+    process.exit(1);
+  }
+}
+
+if (process.argv.includes('--check-db')) {
+  void runDbCheck();
+} else {
+  bootstrap().catch((err: unknown) => {
+    console.error('Failed to start server:', err);
+    process.exit(1);
+  });
+}

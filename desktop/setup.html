@@ -164,6 +164,55 @@
       background: #f1f5f9;
       border-color: #94a3b8;
     }
+    .mini-btn:disabled {
+      opacity: 0.6;
+      cursor: not-allowed;
+    }
+    .pg-test-row {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      margin-top: 10px;
+      flex-wrap: wrap;
+    }
+    .test-conn-btn {
+      background: #eff6ff;
+      border: 1px solid #bfdbfe;
+      border-radius: 7px;
+      padding: 7px 12px;
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--blue);
+      cursor: pointer;
+    }
+    .test-conn-btn:hover { background: #dbeafe; }
+    .test-conn-btn:disabled { opacity: 0.6; cursor: not-allowed; }
+    .pg-test-status {
+      display: none;
+      margin-top: 8px;
+      padding: 8px 10px;
+      border-radius: 7px;
+      font-size: 12px;
+      line-height: 1.45;
+    }
+    .pg-test-status.ok {
+      display: block;
+      background: #f0fdf4;
+      border: 1px solid #bbf7d0;
+      color: #166534;
+    }
+    .pg-test-status.warn {
+      display: block;
+      background: #fffbeb;
+      border: 1px solid #fde68a;
+      color: #92400e;
+    }
+    .pg-test-status.err {
+      display: block;
+      background: #fef2f2;
+      border: 1px solid #fecaca;
+      color: #b91c1c;
+    }
 
     .db-tabs {
       display: grid;
@@ -364,6 +413,12 @@
             </div>
           </div>
 
+          <div class="pg-test-row">
+            <button type="button" id="testPgBtn" class="test-conn-btn">Cek Koneksi PostgreSQL</button>
+            <span class="hint" style="margin-top: 0;">Pastikan koneksi database berhasil sebelum menyimpan.</span>
+          </div>
+          <div id="pgTestStatus" class="pg-test-status"></div>
+
           <div class="field" style="margin-top: 12px; padding-top: 12px; border-top: 1px dashed var(--border);">
             <label for="appEncryptionKey">APP_ENCRYPTION_KEY (Opsional — untuk sinkronisasi antar komputer)</label>
             <div class="input-row">
@@ -414,12 +469,12 @@
         <div class="hint">Bisa dikosongkan dan ditambah/diubah kapan saja lewat menu Server GOWA di aplikasi.</div>
       </div>
 
-      <!-- 3. Akun Admin Baru -->
-      <div class="section">
+      <!-- 3. Akun Admin Baru (khusus SQLite Vault) -->
+      <div id="adminSection" class="section">
         <div class="section-head">
           <div class="section-title">
             3. Buat Akun Admin Baru
-            <span class="badge badge-req">Database Baru</span>
+            <span class="badge badge-req">Wajib (SQLite)</span>
           </div>
         </div>
         <div class="grid-2">
@@ -465,6 +520,9 @@
     const errorBox = document.getElementById('errorBox');
     const statusText = document.getElementById('statusText');
     const submitBtn = document.getElementById('submitBtn');
+    const adminSection = document.getElementById('adminSection');
+    const testPgBtn = document.getElementById('testPgBtn');
+    const pgTestStatus = document.getElementById('pgTestStatus');
     const appEncryptionKeyInput = document.getElementById('appEncryptionKey');
     const toggleEncKeyBtn = document.getElementById('toggleEncKeyBtn');
     const genEncKeyBtn = document.getElementById('genEncKeyBtn');
@@ -510,7 +568,73 @@
       sqliteMode.classList.toggle('hidden', !isSqlite);
       postgresMode.classList.toggle('hidden', isSqlite);
       toggleBtn.classList.toggle('hidden', isSqlite);
+      adminSection.classList.toggle('hidden', !isSqlite);
     }
+
+    function buildPostgresUrl() {
+      if (useRawUrl) {
+        const raw = document.getElementById('databaseUrl').value.trim();
+        if (!raw.startsWith('postgresql://') && !raw.startsWith('postgres://')) {
+          return { error: 'DATABASE_URL harus diawali postgresql:// atau postgres://' };
+        }
+        return { databaseUrl: raw };
+      }
+      const host = document.getElementById('dbHost').value.trim();
+      const port = document.getElementById('dbPort').value.trim() || '5432';
+      const name = document.getElementById('dbName').value.trim();
+      const user = document.getElementById('dbUser').value.trim();
+      const pass = document.getElementById('dbPass').value;
+      if (!host || !name || !user) {
+        return { error: 'Host, Nama Database, dan Username DB wajib diisi.' };
+      }
+      const encUser = encodeURIComponent(user);
+      const encPass = encodeURIComponent(pass);
+      const auth = pass ? `${encUser}:${encPass}` : encUser;
+      return { databaseUrl: `postgresql://${auth}@${host}:${port}/${encodeURIComponent(name)}` };
+    }
+
+    function setPgTestStatus(kind, message) {
+      pgTestStatus.className = `pg-test-status ${kind}`;
+      pgTestStatus.textContent = message;
+    }
+
+    testPgBtn.addEventListener('click', async () => {
+      clearError();
+      const built = buildPostgresUrl();
+      if (built.error) {
+        setPgTestStatus('err', built.error);
+        return;
+      }
+
+      testPgBtn.disabled = true;
+      testPgBtn.textContent = 'Memeriksa koneksi...';
+      setPgTestStatus('warn', 'Menghubungkan ke server PostgreSQL...');
+
+      try {
+        const res = await window.wakuSetup.testPostgres({ databaseUrl: built.databaseUrl });
+        if (res && res.ok) {
+          if (res.schemaReady) {
+            const info =
+              res.userCount > 0
+                ? `Koneksi PostgreSQL berhasil! Ditemukan ${res.userCount} akun terdaftar — Anda akan langsung diarahkan ke halaman login.`
+                : 'Koneksi PostgreSQL berhasil! Database belum memiliki akun — Anda akan diminta membuat akun admin setelah aplikasi terbuka.';
+            setPgTestStatus('ok', info);
+          } else {
+            setPgTestStatus(
+              'warn',
+              'Terhubung ke server PostgreSQL, tetapi tabel aplikasi belum dibuat. Jalankan migrasi schema (prisma db push) terlebih dahulu.'
+            );
+          }
+        } else {
+          setPgTestStatus('err', res?.error || 'Gagal terhubung ke server PostgreSQL.');
+        }
+      } catch (err) {
+        setPgTestStatus('err', err?.message || 'Gagal memeriksa koneksi PostgreSQL.');
+      } finally {
+        testPgBtn.disabled = false;
+        testPgBtn.textContent = 'Cek Koneksi PostgreSQL';
+      }
+    });
 
     tabSqlite.addEventListener('click', () => setDbType('sqlite'));
     tabPostgres.addEventListener('click', () => setDbType('postgres'));
@@ -562,28 +686,12 @@
           return;
         }
       } else {
-        if (useRawUrl) {
-          databaseUrl = document.getElementById('databaseUrl').value.trim();
-        } else {
-          const host = document.getElementById('dbHost').value.trim();
-          const port = document.getElementById('dbPort').value.trim() || '5432';
-          const name = document.getElementById('dbName').value.trim();
-          const user = document.getElementById('dbUser').value.trim();
-          const pass = document.getElementById('dbPass').value;
-          if (!host || !name || !user) {
-            showError('Host, Nama Database, dan Username DB wajib diisi.');
-            return;
-          }
-          const encUser = encodeURIComponent(user);
-          const encPass = encodeURIComponent(pass);
-          const auth = pass ? `${encUser}:${encPass}` : encUser;
-          databaseUrl = `postgresql://${auth}@${host}:${port}/${encodeURIComponent(name)}`;
-        }
-
-        if (!databaseUrl.startsWith('postgresql://') && !databaseUrl.startsWith('postgres://')) {
-          showError('DATABASE_URL harus diawali postgresql:// atau postgres://');
+        const built = buildPostgresUrl();
+        if (built.error) {
+          showError(built.error);
           return;
         }
+        databaseUrl = built.databaseUrl;
 
         appEncryptionKey = appEncryptionKeyInput.value.trim();
         if (appEncryptionKey) {
