@@ -55,6 +55,52 @@ async function apiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
   return data as T;
 }
 
+function uploadFormDataWithProgress<T>(
+  path: string,
+  form: FormData,
+  onProgress?: (percent: number) => void
+): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', path, true);
+    xhr.withCredentials = true;
+
+    const token = getStoredToken();
+    if (token) {
+      xhr.setRequestHeader('Authorization', `Bearer ${token}`);
+    }
+
+    if (onProgress) {
+      xhr.upload.onprogress = (ev) => {
+        if (ev.lengthComputable && ev.total > 0) {
+          onProgress(Math.min(100, Math.round((ev.loaded / ev.total) * 100)));
+        }
+      };
+    }
+
+    xhr.onload = () => {
+      let data: Record<string, unknown> = {};
+      try {
+        data = xhr.responseText ? (JSON.parse(xhr.responseText) as Record<string, unknown>) : {};
+      } catch {
+        data = {};
+      }
+      if (xhr.status >= 200 && xhr.status < 300) {
+        onProgress?.(100);
+        resolve(data as T);
+      } else {
+        const message =
+          typeof data.error === 'string' ? data.error : `Request failed (${xhr.status})`;
+        reject(new Error(message));
+      }
+    };
+
+    xhr.onerror = () => reject(new Error('Gagal mengunggah file (kesalahan jaringan)'));
+    xhr.onabort = () => reject(new Error('Unggahan dibatalkan'));
+    xhr.send(form);
+  });
+}
+
 export function buildMediaProxyUrl(
   deviceId: string,
   rawUrl: string,
@@ -322,32 +368,36 @@ export const api = {
     deviceId: string,
     phone: string,
     file: File,
-    caption?: string
+    caption?: string,
+    onProgress?: (percent: number) => void
   ): Promise<{ results: unknown }> {
     const form = new FormData();
     form.append('phone', phone);
     if (caption) form.append('caption', caption);
     form.append('image', file);
-    return apiFetch(`/api/wa/${encodeURIComponent(deviceId)}/send/image`, {
-      method: 'POST',
-      body: form,
-    });
+    return uploadFormDataWithProgress(
+      `/api/wa/${encodeURIComponent(deviceId)}/send/image`,
+      form,
+      onProgress
+    );
   },
 
   async sendFile(
     deviceId: string,
     phone: string,
     file: File,
-    caption?: string
+    caption?: string,
+    onProgress?: (percent: number) => void
   ): Promise<{ results: unknown }> {
     const form = new FormData();
     form.append('phone', phone);
     if (caption) form.append('caption', caption);
     form.append('file', file);
-    return apiFetch(`/api/wa/${encodeURIComponent(deviceId)}/send/file`, {
-      method: 'POST',
-      body: form,
-    });
+    return uploadFormDataWithProgress(
+      `/api/wa/${encodeURIComponent(deviceId)}/send/file`,
+      form,
+      onProgress
+    );
   },
 
   async reactMessage(

@@ -116,6 +116,7 @@ export function createGowaClient(config: GowaClientConfig): GowaClient {
       deviceId?: string;
       body?: unknown;
       formData?: FormData;
+      timeoutMs?: number;
     } = {}
   ): Promise<unknown> {
     const headers: Record<string, string> = {};
@@ -136,10 +137,12 @@ export function createGowaClient(config: GowaClientConfig): GowaClient {
 
     let response: Response;
     try {
+      const timeoutMs = options.timeoutMs ?? 20_000;
       response = await fetch(`${baseUrl}${endpoint}`, {
         method: options.method ?? 'GET',
         headers,
         body: bodyInit,
+        signal: AbortSignal.timeout(timeoutMs),
       });
     } catch {
       throw new GowaApiError('Failed to reach GOWA server', 502);
@@ -278,6 +281,7 @@ export function createGowaClient(config: GowaClientConfig): GowaClient {
         method: 'POST',
         deviceId,
         body: payload,
+        timeoutMs: 3_500,
       });
     },
 
@@ -319,6 +323,7 @@ export function createGowaClient(config: GowaClientConfig): GowaClient {
         method: 'POST',
         deviceId,
         body: { phone, action },
+        timeoutMs: 3_000,
       });
     },
 

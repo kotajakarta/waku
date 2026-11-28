@@ -36,6 +36,7 @@ import {
   Forward,
   CheckSquare,
   Check,
+  Clock,
   Upload,
 } from 'lucide-react';
 import type { ChatItem, MessageItem, SenderAgentMap, UserDevice } from '../types/wa';
@@ -81,6 +82,8 @@ interface ChatWindowProps {
   onConsumeExternalDraft?: () => void;
   onRefreshMessages: () => void;
   onMessageSent: () => void;
+  onOptimisticMessage?: (msg: MessageItem) => void;
+  onOptimisticRevert?: (tempId: string) => void;
   onBackMobile: () => void;
 }
 
@@ -127,6 +130,8 @@ export function ChatWindow({
   onConsumeExternalDraft,
   onRefreshMessages,
   onMessageSent,
+  onOptimisticMessage,
+  onOptimisticRevert,
   onBackMobile,
 }: ChatWindowProps) {
   const [text, setText] = useState('');
@@ -136,6 +141,12 @@ export function ChatWindow({
   const [showAttachMenu, setShowAttachMenu] = useState(false);
   const [pendingFiles, setPendingFiles] = useState<PendingAttachment[]>([]);
   const [caption, setCaption] = useState('');
+  const [uploadProgress, setUploadProgress] = useState<{
+    current: number;
+    total: number;
+    percent: number;
+    filename: string;
+  } | null>(null);
   const [isDragging, setIsDragging] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchText, setSearchText] = useState('');
@@ -504,26 +515,46 @@ export function ChatWindow({
   async function handleSendText(): Promise<void> {
     if (!activeDevice || !chat || !canSend) return;
     const trimmed = text.trim();
-    if (!trimmed || sending) return;
+    if (!trimmed) return;
 
-    setSending(true);
+    const currentReply = replyTo;
+    const tempId = `optimistic-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+
+    // Cancel local typing timer without firing extra HTTP stop request (sending message ends typing in WA)
+    if (typingStopTimerRef.current !== null) {
+      window.clearTimeout(typingStopTimerRef.current);
+      typingStopTimerRef.current = null;
+    }
+    typingActiveRef.current = false;
+
+    // Optimistic UI: clear input & render bubble immediately
+    setText('');
+    saveDraft(activeDevice.gowaDeviceId, chat.jid, '');
+    setReplyTo(null);
+    setShowEmoji(false);
     setErrorMsg('');
-    stopTypingPresence(activeDevice.gowaDeviceId, chat.jid);
+
+    onOptimisticMessage?.({
+      id: tempId,
+      chat_jid: chat.jid,
+      sender_jid: activeDevice.phoneJid || 'me',
+      content: trimmed,
+      timestamp: new Date().toISOString(),
+      is_from_me: true,
+      quoted_message_id: currentReply?.id,
+    });
+
     try {
       await api.sendMessage(activeDevice.gowaDeviceId, {
         phone: chat.jid,
         message: trimmed,
-        reply_message_id: replyTo?.id,
+        reply_message_id: currentReply?.id,
       });
-      setText('');
-      saveDraft(activeDevice.gowaDeviceId, chat.jid, '');
-      setReplyTo(null);
-      setShowEmoji(false);
       onMessageSent();
     } catch (err) {
+      onOptimisticRevert?.(tempId);
+      setText((prev) => (prev ? prev : trimmed));
       setErrorMsg(err instanceof Error ? err.message : 'Gagal mengirim pesan');
-    } finally {
-      setSending(false);
     }
   }
 
@@ -556,10 +587,36 @@ export function ChatWindow({
       for (let i = 0; i < queue.length; i += 1) {
         const item = queue[i]!;
         const itemCaption = i === 0 && caption.trim() ? caption.trim() : undefined;
+        setUploadProgress({
+          current: i + 1,
+          total: queue.length,
+          percent: 0,
+          filename: item.file.name,
+        });
+        const onProgress = (percent: number): void => {
+          setUploadProgress({
+            current: i + 1,
+            total: queue.length,
+            percent,
+            filename: item.file.name,
+          });
+        };
         if (item.kind === 'image') {
-          await api.sendImage(activeDevice.gowaDeviceId, chat.jid, item.file, itemCaption);
+          await api.sendImage(
+            activeDevice.gowaDeviceId,
+            chat.jid,
+            item.file,
+            itemCaption,
+            onProgress
+          );
         } else {
-          await api.sendFile(activeDevice.gowaDeviceId, chat.jid, item.file, itemCaption);
+          await api.sendFile(
+            activeDevice.gowaDeviceId,
+            chat.jid,
+            item.file,
+            itemCaption,
+            onProgress
+          );
         }
       }
       revokeAllPendingFiles(queue);
@@ -570,6 +627,7 @@ export function ChatWindow({
       setErrorMsg(err instanceof Error ? err.message : 'Gagal mengirim media');
     } finally {
       setSending(false);
+      setUploadProgress(null);
     }
   }
 
@@ -1175,7 +1233,12 @@ export function ChatWindow({
                         >
                           {formatMessageTime(msg.timestamp)}
                         </span>
-                        {isOut && <CheckCheck className="h-3.5 w-3.5 text-orange-300" />}
+                        {isOut &&
+                          (msg.id.startsWith('optimistic-') ? (
+                            <Clock className="h-3 w-3 text-orange-200/80 animate-pulse" />
+                          ) : (
+                            <CheckCheck className="h-3.5 w-3.5 text-orange-300" />
+                          ))}
                       </div>
                     </div>
 
@@ -1314,6 +1377,27 @@ export function ChatWindow({
               </div>
             ))}
           </div>
+
+          {uploadProgress && (
+            <div className="space-y-1">
+              <div className="flex items-center justify-between text-[11px] text-[var(--text-secondary)]">
+                <span className="truncate pr-2">
+                  {uploadProgress.percent < 100
+                    ? `Mengunggah (${uploadProgress.current}/${uploadProgress.total}): ${uploadProgress.filename}`
+                    : `Meneruskan ke WhatsApp (${uploadProgress.current}/${uploadProgress.total})...`}
+                </span>
+                <span className="font-mono font-semibold tabular-nums shrink-0 text-[var(--primary)]">
+                  {uploadProgress.percent}%
+                </span>
+              </div>
+              <div className="h-1.5 w-full rounded-full bg-[var(--bg-subtle)] overflow-hidden">
+                <div
+                  className="h-full rounded-full bg-[var(--primary)] transition-all duration-150"
+                  style={{ width: `${uploadProgress.percent}%` }}
+                />
+              </div>
+            </div>
+          )}
 
           <div className="flex items-center gap-2">
             <input

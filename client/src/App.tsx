@@ -239,9 +239,13 @@ export function App() {
           if (!silent) {
             return incoming;
           }
-          // Preserve older paginated messages while merging fresh head page
+          // Preserve older paginated messages while merging fresh head page & clearing resolved optimistic bubbles
           const byId = new Map<string, MessageItem>();
-          for (const m of prev) byId.set(m.id, m);
+          for (const m of prev) {
+            if (!m.id.startsWith('optimistic-')) {
+              byId.set(m.id, m);
+            }
+          }
           for (const m of incoming) byId.set(m.id, m);
           return Array.from(byId.values());
         });
@@ -313,9 +317,14 @@ export function App() {
       `/api/wa/${encodeURIComponent(activeDevice.gowaDeviceId)}/events${qs}`
     );
 
+    let sseDebounceTimer: number | null = null;
     es.addEventListener('chat_update', () => {
-      void fetchChatsAndStatus(true);
-      void fetchMessages(true);
+      if (sseDebounceTimer !== null) return;
+      sseDebounceTimer = window.setTimeout(() => {
+        sseDebounceTimer = null;
+        void fetchChatsAndStatus(true);
+        void fetchMessages(true);
+      }, 350);
     });
 
     const interval = window.setInterval(() => {
@@ -326,6 +335,7 @@ export function App() {
     }, 5000);
 
     return () => {
+      if (sseDebounceTimer !== null) window.clearTimeout(sseDebounceTimer);
       es.close();
       window.clearInterval(interval);
     };
@@ -803,6 +813,12 @@ export function App() {
               externalDraft={externalDraft}
               onConsumeExternalDraft={() => setExternalDraft('')}
               onRefreshMessages={() => void fetchMessages(false)}
+              onOptimisticMessage={(tempMsg) => {
+                setMessages((prev) => [...prev, tempMsg]);
+              }}
+              onOptimisticRevert={(tempId) => {
+                setMessages((prev) => prev.filter((m) => m.id !== tempId));
+              }}
               onMessageSent={() => {
                 void fetchMessages(true);
                 void fetchChatsAndStatus(true);

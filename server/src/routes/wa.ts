@@ -465,15 +465,17 @@ export function createWaRouter(
       const gowaMessageId =
         typeof results?.message_id === 'string' ? results.message_id : null;
 
-      await prisma.messageLog.create({
-        data: {
-          userId: req.authUser!.id,
-          deviceId: req.deviceAccess!.deviceDbId,
-          chatJid: parsed.data.phone,
-          gowaMessageId,
-          messageType: 'text',
-        },
-      });
+      void prisma.messageLog
+        .create({
+          data: {
+            userId: req.authUser!.id,
+            deviceId: req.deviceAccess!.deviceDbId,
+            chatJid: parsed.data.phone,
+            gowaMessageId,
+            messageType: 'text',
+          },
+        })
+        .catch(() => undefined);
 
       sseHub.broadcast(req.deviceAccess!.gowaDeviceId, 'chat_update', {
         chatJid: parsed.data.phone,
