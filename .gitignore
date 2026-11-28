@@ -2,6 +2,7 @@ node_modules/
 dist/
 dist-win/
 data/
+docs/
 desktop/node_modules/
 desktop/server.cjs
 desktop/public/
