@@ -275,8 +275,8 @@
 
         <div class="db-tabs">
           <button type="button" id="tabSqlite" class="db-tab active">
-            <div class="db-tab-title">SQLite Lokal (Disarankan)</div>
-            <div class="db-tab-sub">Tanpa install server DB, langsung jalan</div>
+            <div class="db-tab-title">SQLite Vault (Enterprise)</div>
+            <div class="db-tab-sub">Terenkripsi AES-256-GCM, tanpa install DB</div>
           </button>
           <button type="button" id="tabPostgres" class="db-tab">
             <div class="db-tab-title">PostgreSQL (Server DB)</div>
@@ -285,11 +285,21 @@
         </div>
 
         <div id="sqliteMode">
-          <div class="sqlite-info">
-            Database SQLite dan konfigurasi akan disimpan otomatis di folder
-            <code>data/</code> sejajar dengan <code>waku.exe</code>
-            (<code>data/waku.db</code> &amp; <code>data/.env</code>), sehingga mudah disalin atau dipindah ke PC lain.
+          <div class="sqlite-info" style="margin-bottom: 10px;">
+            Seluruh database lokal dienkripsi penuh dengan <strong>AES-256-GCM + scrypt</strong> ke
+            <code>data/waku.db.enc</code> sejajar dengan <code>waku.exe</code>. Tidak ada kunci plaintext di disk.
           </div>
+          <div class="grid-2">
+            <div class="field">
+              <label for="vaultPassphrase">Master Passphrase Vault (min 8 karakter)</label>
+              <input id="vaultPassphrase" type="password" placeholder="Buat passphrase kuat..." />
+            </div>
+            <div class="field">
+              <label for="vaultPassphraseConfirm">Konfirmasi Master Passphrase</label>
+              <input id="vaultPassphraseConfirm" type="password" placeholder="Ulangi passphrase..." />
+            </div>
+          </div>
+          <div class="hint">Simpan passphrase ini dengan aman — diperlukan tiap kali membuka <code>waku.exe</code> dan tidak dapat dipulihkan jika lupa.</div>
         </div>
 
         <div id="postgresMode" class="hidden">
@@ -456,7 +466,19 @@
       clearError();
 
       let databaseUrl = '';
-      if (dbType === 'postgres') {
+      let vaultPassphrase = '';
+      if (dbType === 'sqlite') {
+        vaultPassphrase = document.getElementById('vaultPassphrase').value;
+        const vaultConfirm = document.getElementById('vaultPassphraseConfirm').value;
+        if (!vaultPassphrase || vaultPassphrase.length < 8) {
+          showError('Master Passphrase Vault wajib diisi (minimal 8 karakter).');
+          return;
+        }
+        if (vaultPassphrase !== vaultConfirm) {
+          showError('Konfirmasi Master Passphrase Vault tidak cocok.');
+          return;
+        }
+      } else {
         if (useRawUrl) {
           databaseUrl = document.getElementById('databaseUrl').value.trim();
         } else {
@@ -484,6 +506,7 @@
       const payload = {
         dbType,
         databaseUrl,
+        vaultPassphrase,
         gowa: {
           baseUrl: document.getElementById('gowaUrl').value.trim(),
           username: document.getElementById('gowaUser').value.trim(),

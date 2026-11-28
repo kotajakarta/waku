@@ -5,10 +5,19 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const http = require('node:http');
 const net = require('node:net');
+const os = require('node:os');
 const path = require('node:path');
+const {
+  encryptFileToVault,
+  decryptVaultToFile,
+  encryptJsonToVault,
+  decryptJsonFromVault,
+} = require('./vault.cjs');
 
 let mainWindow = null;
 let serverProc = null;
+let activeVault = null;
+let isQuitting = false;
 
 function findFreePort(preferred) {
   return new Promise((resolve) => {
@@ -104,6 +113,15 @@ function getLaunchDir() {
   return process.env.PORTABLE_EXECUTABLE_DIR || path.dirname(process.execPath);
 }
 
+function isLaunchDirWritable() {
+  try {
+    fs.accessSync(getLaunchDir(), fs.constants.W_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function getPortableDataDir() {
   const portableDataDir = path.join(getLaunchDir(), 'data');
   try {
@@ -115,13 +133,23 @@ function getPortableDataDir() {
   }
 }
 
-function isLaunchDirWritable() {
-  try {
-    fs.accessSync(getLaunchDir(), fs.constants.W_OK);
-    return true;
-  } catch {
-    return false;
+function resolveVaultDir() {
+  const launchDir = getLaunchDir();
+  const execDir = path.dirname(process.execPath);
+  const candidates = [path.join(launchDir, 'data')];
+  if (execDir !== launchDir) {
+    candidates.push(path.join(execDir, 'data'));
   }
+  if (!isLaunchDirWritable()) {
+    candidates.push(app.getPath('userData'));
+  }
+  return (
+    candidates.find(
+      (dir) =>
+        fs.existsSync(path.join(dir, 'vault.meta.enc')) &&
+        fs.existsSync(path.join(dir, 'waku.db.enc'))
+    ) || null
+  );
 }
 
 function resolveEnvPath() {
@@ -184,7 +212,7 @@ function writeEnvFile(targetPath, entries) {
   fs.writeFileSync(targetPath, `${lines.join('\n')}\n`, { mode: 0o600 });
 }
 
-function stopBackend() {
+function stopBackendSync() {
   if (serverProc) {
     try {
       serverProc.kill();
@@ -192,6 +220,84 @@ function stopBackend() {
       // ignore
     }
     serverProc = null;
+  }
+}
+
+function stopBackendGracefully(timeoutMs = 2500) {
+  return new Promise((resolve) => {
+    if (!serverProc) {
+      resolve();
+      return;
+    }
+    const proc = serverProc;
+    serverProc = null;
+    let settled = false;
+    const done = () => {
+      if (!settled) {
+        settled = true;
+        resolve();
+      }
+    };
+    const timer = setTimeout(done, timeoutMs);
+    proc.once('exit', () => {
+      clearTimeout(timer);
+      done();
+    });
+    try {
+      proc.kill();
+    } catch {
+      clearTimeout(timer);
+      done();
+    }
+  });
+}
+
+function syncActiveVaultToDisk() {
+  if (!activeVault) return;
+  const { vaultDir, tempDbPath, passphrase } = activeVault;
+  if (!fs.existsSync(tempDbPath)) return;
+  encryptFileToVault(tempDbPath, path.join(vaultDir, 'waku.db.enc'), passphrase);
+}
+
+function cleanupVaultTemp(vaultObj) {
+  if (!vaultObj) return;
+  if (vaultObj.syncTimer) {
+    clearInterval(vaultObj.syncTimer);
+    vaultObj.syncTimer = null;
+  }
+  try {
+    if (vaultObj.tempDir && fs.existsSync(vaultObj.tempDir)) {
+      fs.rmSync(vaultObj.tempDir, { recursive: true, force: true });
+    }
+  } catch {
+    // ignore cleanup failure
+  }
+}
+
+async function lockAndCloseActiveVault() {
+  if (!activeVault) {
+    await stopBackendGracefully();
+    return;
+  }
+  const vaultObj = activeVault;
+  activeVault = null;
+  if (vaultObj.syncTimer) {
+    clearInterval(vaultObj.syncTimer);
+    vaultObj.syncTimer = null;
+  }
+  await stopBackendGracefully();
+  try {
+    if (fs.existsSync(vaultObj.tempDbPath)) {
+      encryptFileToVault(
+        vaultObj.tempDbPath,
+        path.join(vaultObj.vaultDir, 'waku.db.enc'),
+        vaultObj.passphrase
+      );
+    }
+  } catch {
+    // best-effort final encrypt
+  } finally {
+    cleanupVaultTemp(vaultObj);
   }
 }
 
@@ -238,30 +344,39 @@ function openSetupWindow() {
   void win.loadFile(path.join(__dirname, 'setup.html'));
 }
 
-async function startBackend(envPath) {
-  stopBackend();
+function openUnlockWindow() {
+  const win = ensureWindow();
+  void win.loadFile(path.join(__dirname, 'unlock.html'));
+}
+
+async function startBackendWithRuntimeEnv({ cwd, envPath, extraEnv = {} }) {
+  stopBackendSync();
   const port = await findFreePort(3001);
   const serverScript = resolveUnpackedPath('server.cjs');
   const publicDir = resolveUnpackedPath('public');
   const prismaEngine = resolvePrismaWinEngine();
 
-  const parsedEnv = parseSimpleEnv(envPath);
   const childEnv = {
     ...process.env,
-    WAKU_ENV_PATH: envPath,
     PORT: String(port),
     CLIENT_DIST_DIR: publicDir,
     CORS_ORIGIN: `http://127.0.0.1:${port}`,
+    ...extraEnv,
   };
-  // Resolve path SQLite relatif (mis. file:./waku.db) terhadap folder .env agar aman saat folder dipindah
-  if (parsedEnv.DATABASE_URL && parsedEnv.DATABASE_URL.startsWith('file:')) {
-    const rawFile = parsedEnv.DATABASE_URL.slice(5);
-    const isAbs = path.isAbsolute(rawFile) || /^[a-zA-Z]:[\\/]/.test(rawFile);
-    const resolvedDb = isAbs
-      ? rawFile.replace(/\\/g, '/')
-      : path.resolve(path.dirname(envPath), rawFile).replace(/\\/g, '/');
-    childEnv.DATABASE_URL = `file:${resolvedDb}`;
+
+  if (envPath) {
+    childEnv.WAKU_ENV_PATH = envPath;
+    const parsedEnv = parseSimpleEnv(envPath);
+    if (!childEnv.DATABASE_URL && parsedEnv.DATABASE_URL && parsedEnv.DATABASE_URL.startsWith('file:')) {
+      const rawFile = parsedEnv.DATABASE_URL.slice(5);
+      const isAbs = path.isAbsolute(rawFile) || /^[a-zA-Z]:[\\/]/.test(rawFile);
+      const resolvedDb = isAbs
+        ? rawFile.replace(/\\/g, '/')
+        : path.resolve(path.dirname(envPath), rawFile).replace(/\\/g, '/');
+      childEnv.DATABASE_URL = `file:${resolvedDb}`;
+    }
   }
+
   if (prismaEngine) {
     childEnv.PRISMA_QUERY_ENGINE_LIBRARY = prismaEngine;
   }
@@ -269,7 +384,7 @@ async function startBackend(envPath) {
   let stderrLog = '';
   let exitCode = null;
   serverProc = utilityProcess.fork(serverScript, [], {
-    cwd: path.dirname(envPath),
+    cwd,
     env: childEnv,
     stdio: 'pipe',
   });
@@ -285,7 +400,7 @@ async function startBackend(envPath) {
     await waitForHealth(port, 20000);
     return { port };
   } catch (err) {
-    stopBackend();
+    stopBackendSync();
     const detail = stderrLog.trim().slice(0, 500);
     const reason =
       detail ||
@@ -306,26 +421,193 @@ ipcMain.handle('waku:get-setup-defaults', () => {
   };
 });
 
-ipcMain.handle('waku:save-and-start', async (_event, payload) => {
-  const dbType = payload?.dbType === 'postgres' ? 'postgres' : 'sqlite';
-  let databaseUrl = '';
-
-  if (dbType === 'sqlite') {
-    databaseUrl = 'file:./waku.db';
-  } else {
-    databaseUrl = typeof payload?.databaseUrl === 'string' ? payload.databaseUrl.trim() : '';
-    if (!databaseUrl.startsWith('postgresql://') && !databaseUrl.startsWith('postgres://')) {
-      return {
-        ok: false,
-        error: 'DATABASE_URL tidak valid (harus diawali postgresql:// atau postgres://).',
-      };
-    }
+ipcMain.handle('waku:unlock-vault', async (_event, payload) => {
+  const passphrase = typeof payload?.passphrase === 'string' ? payload.passphrase : '';
+  if (passphrase.length < 8) {
+    return { ok: false, error: 'Master Passphrase minimal 8 karakter.' };
   }
 
+  const vaultDir = resolveVaultDir();
+  if (!vaultDir) {
+    return { ok: false, error: 'File vault terenkripsi tidak ditemukan.' };
+  }
+
+  let meta;
+  try {
+    meta = decryptJsonFromVault(path.join(vaultDir, 'vault.meta.enc'), passphrase);
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : 'Master Passphrase salah.' };
+  }
+
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'waku-vault-'));
+  try {
+    fs.chmodSync(tempDir, 0o700);
+  } catch {
+    // ignore on Windows
+  }
+  const tempDbPath = path.join(tempDir, 'waku.db');
+
+  try {
+    decryptVaultToFile(path.join(vaultDir, 'waku.db.enc'), tempDbPath, passphrase);
+  } catch (err) {
+    cleanupVaultTemp({ tempDir });
+    return { ok: false, error: err instanceof Error ? err.message : 'Gagal mendekripsi database vault.' };
+  }
+
+  try {
+    const dbUrl = `file:${tempDbPath.replace(/\\/g, '/')}`;
+    const { port } = await startBackendWithRuntimeEnv({
+      cwd: tempDir,
+      extraEnv: {
+        DATABASE_URL: dbUrl,
+        JWT_SECRET: meta.jwtSecret,
+        APP_ENCRYPTION_KEY: meta.encryptionKey,
+      },
+    });
+
+    activeVault = {
+      vaultDir,
+      tempDir,
+      tempDbPath,
+      passphrase,
+      syncTimer: setInterval(() => {
+        try {
+          syncActiveVaultToDisk();
+        } catch {
+          // retry on next tick or quit
+        }
+      }, 30_000),
+    };
+
+    const win = ensureWindow();
+    await win.loadURL(`http://127.0.0.1:${port}`);
+    return { ok: true };
+  } catch (err) {
+    cleanupVaultTemp({ tempDir });
+    return {
+      ok: false,
+      error: `Gagal menjalankan backend:\n${err instanceof Error ? err.message : String(err)}`,
+    };
+  }
+});
+
+ipcMain.handle('waku:save-and-start', async (_event, payload) => {
+  const dbType = payload?.dbType === 'postgres' ? 'postgres' : 'sqlite';
   const gowa = payload?.gowa || {};
   const gowaBaseUrl = typeof gowa.baseUrl === 'string' ? gowa.baseUrl.trim() : '';
   if (gowaBaseUrl && !gowaBaseUrl.startsWith('http://') && !gowaBaseUrl.startsWith('https://')) {
     return { ok: false, error: 'URL Server GOWA harus diawali http:// atau https://' };
+  }
+
+  const admin = payload?.admin || {};
+  const adminName = typeof admin.name === 'string' ? admin.name.trim() : '';
+  const adminUsername = typeof admin.username === 'string' ? admin.username.trim() : '';
+  const adminEmail = typeof admin.email === 'string' ? admin.email.trim() : '';
+  const adminPassword = typeof admin.password === 'string' ? admin.password : '';
+
+  if (dbType === 'sqlite') {
+    const vaultPassphrase =
+      typeof payload?.vaultPassphrase === 'string' ? payload.vaultPassphrase : '';
+    if (vaultPassphrase.length < 8) {
+      return { ok: false, error: 'Master Passphrase Vault minimal 8 karakter.' };
+    }
+    if (!adminName || adminUsername.length < 3 || adminPassword.length < 6) {
+      return {
+        ok: false,
+        error:
+          'Isi Nama Lengkap, Username (min 3 karakter), dan Password Admin (min 6 karakter).',
+      };
+    }
+
+    const vaultDir = getPortableDataDir();
+    const jwtSecret = crypto.randomBytes(32).toString('hex');
+    const encryptionKey = crypto.randomBytes(32).toString('hex');
+
+    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'waku-vault-'));
+    try {
+      fs.chmodSync(tempDir, 0o700);
+    } catch {
+      // ignore on Windows
+    }
+    const tempDbPath = path.join(tempDir, 'waku.db');
+    const dbUrl = `file:${tempDbPath.replace(/\\/g, '/')}`;
+
+    let port;
+    try {
+      const started = await startBackendWithRuntimeEnv({
+        cwd: tempDir,
+        extraEnv: {
+          DATABASE_URL: dbUrl,
+          JWT_SECRET: jwtSecret,
+          APP_ENCRYPTION_KEY: encryptionKey,
+        },
+      });
+      port = started.port;
+
+      const setupBody = {
+        name: adminName,
+        username: adminUsername,
+        email: adminEmail || undefined,
+        password: adminPassword,
+        ...(gowaBaseUrl
+          ? {
+              gowa: {
+                baseUrl: gowaBaseUrl,
+                username: typeof gowa.username === 'string' ? gowa.username.trim() : '',
+                password: typeof gowa.password === 'string' ? gowa.password : '',
+                deviceId: typeof gowa.deviceId === 'string' ? gowa.deviceId.trim() : '',
+              },
+            }
+          : {}),
+      };
+
+      const setupRes = await httpJson('POST', `http://127.0.0.1:${port}/api/auth/setup`, setupBody);
+      if (setupRes.status >= 400) {
+        throw new Error(setupRes.data?.error || 'Gagal membuat akun admin pertama.');
+      }
+
+      // Enkripsi metadata & file SQLite ke folder data/ (AES-256-GCM + scrypt)
+      encryptJsonToVault(
+        { jwtSecret, encryptionKey, createdAt: new Date().toISOString() },
+        path.join(vaultDir, 'vault.meta.enc'),
+        vaultPassphrase
+      );
+      encryptFileToVault(tempDbPath, path.join(vaultDir, 'waku.db.enc'), vaultPassphrase);
+
+      activeVault = {
+        vaultDir,
+        tempDir,
+        tempDbPath,
+        passphrase: vaultPassphrase,
+        syncTimer: setInterval(() => {
+          try {
+            syncActiveVaultToDisk();
+          } catch {
+            // retry next tick
+          }
+        }, 30_000),
+      };
+    } catch (err) {
+      stopBackendSync();
+      cleanupVaultTemp({ tempDir });
+      return {
+        ok: false,
+        error: `Gagal menyiapkan SQLite Vault:\n${err instanceof Error ? err.message : String(err)}`,
+      };
+    }
+
+    const win = ensureWindow();
+    await win.loadURL(`http://127.0.0.1:${port}`);
+    return { ok: true };
+  }
+
+  // PostgreSQL flow
+  const databaseUrl = typeof payload?.databaseUrl === 'string' ? payload.databaseUrl.trim() : '';
+  if (!databaseUrl.startsWith('postgresql://') && !databaseUrl.startsWith('postgres://')) {
+    return {
+      ok: false,
+      error: 'DATABASE_URL tidak valid (harus diawali postgresql:// atau postgres://).',
+    };
   }
 
   const targetEnvPath = path.join(getPortableDataDir(), '.env');
@@ -333,13 +615,9 @@ ipcMain.handle('waku:save-and-start', async (_event, payload) => {
   const previousContent = hadPrevious ? fs.readFileSync(targetEnvPath, 'utf8') : '';
   const previousParsed = parseSimpleEnv(targetEnvPath);
 
-  const jwtSecret =
-    previousParsed.JWT_SECRET || crypto.randomBytes(32).toString('hex');
-  const encryptionKey =
-    previousParsed.APP_ENCRYPTION_KEY || crypto.randomBytes(32).toString('hex');
+  const jwtSecret = previousParsed.JWT_SECRET || crypto.randomBytes(32).toString('hex');
+  const encryptionKey = previousParsed.APP_ENCRYPTION_KEY || crypto.randomBytes(32).toString('hex');
 
-  // Simpan hanya konfigurasi DB & kunci kriptografi di userData/.env;
-  // kredensial GOWA disimpan terenkripsi AES-256-GCM di tabel gowa_servers lewat /api/auth/setup
   writeEnvFile(targetEnvPath, {
     DATABASE_URL: databaseUrl,
     JWT_SECRET: jwtSecret,
@@ -348,10 +626,12 @@ ipcMain.handle('waku:save-and-start', async (_event, payload) => {
 
   let port;
   try {
-    const started = await startBackend(targetEnvPath);
+    const started = await startBackendWithRuntimeEnv({
+      cwd: path.dirname(targetEnvPath),
+      envPath: targetEnvPath,
+    });
     port = started.port;
   } catch (err) {
-    // Kembalikan state .env jika gagal konek ke database
     if (hadPrevious) {
       fs.writeFileSync(targetEnvPath, previousContent, { mode: 0o600 });
     } else if (fs.existsSync(targetEnvPath)) {
@@ -368,14 +648,8 @@ ipcMain.handle('waku:save-and-start', async (_event, payload) => {
     const needsSetup = Boolean(statusRes.data?.needsSetup);
 
     if (needsSetup) {
-      const admin = payload?.admin || {};
-      const adminName = typeof admin.name === 'string' ? admin.name.trim() : '';
-      const adminUsername = typeof admin.username === 'string' ? admin.username.trim() : '';
-      const adminEmail = typeof admin.email === 'string' ? admin.email.trim() : '';
-      const adminPassword = typeof admin.password === 'string' ? admin.password : '';
-
       if (!adminName || adminUsername.length < 3 || adminPassword.length < 6) {
-        stopBackend();
+        stopBackendSync();
         return {
           ok: false,
           error:
@@ -402,7 +676,7 @@ ipcMain.handle('waku:save-and-start', async (_event, payload) => {
 
       const setupRes = await httpJson('POST', `http://127.0.0.1:${port}/api/auth/setup`, setupBody);
       if (setupRes.status >= 400) {
-        stopBackend();
+        stopBackendSync();
         return {
           ok: false,
           error: setupRes.data?.error || 'Gagal membuat akun admin pertama.',
@@ -410,7 +684,7 @@ ipcMain.handle('waku:save-and-start', async (_event, payload) => {
       }
     }
   } catch (err) {
-    stopBackend();
+    stopBackendSync();
     return {
       ok: false,
       error: `Gagal menyelesaikan setup awal: ${err instanceof Error ? err.message : String(err)}`,
@@ -423,6 +697,12 @@ ipcMain.handle('waku:save-and-start', async (_event, payload) => {
 });
 
 async function boot() {
+  const vaultDir = resolveVaultDir();
+  if (vaultDir) {
+    openUnlockWindow();
+    return;
+  }
+
   const envPath = resolveEnvPath();
   if (!envPath) {
     openSetupWindow();
@@ -430,7 +710,10 @@ async function boot() {
   }
 
   try {
-    const { port } = await startBackend(envPath);
+    const { port } = await startBackendWithRuntimeEnv({
+      cwd: path.dirname(envPath),
+      envPath,
+    });
     const win = ensureWindow();
     void win.loadURL(`http://127.0.0.1:${port}`);
   } catch (err) {
@@ -472,7 +755,12 @@ if (!gotLock) {
     }
   });
 
-  app.on('before-quit', () => {
-    stopBackend();
+  app.on('before-quit', (event) => {
+    if (isQuitting) return;
+    event.preventDefault();
+    isQuitting = true;
+    void lockAndCloseActiveVault().finally(() => {
+      app.exit(0);
+    });
   });
 }

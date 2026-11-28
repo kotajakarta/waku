@@ -1,0 +1,185 @@
+<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline';" />
+  <title>WAKU — Buka Vault Terenkripsi</title>
+  <style>
+    :root {
+      --bg: #f8fafc;
+      --surface: #ffffff;
+      --border: #e2e8f0;
+      --text: #0f172a;
+      --muted: #64748b;
+      --primary: #ea580c;
+      --primary-hover: #c2410c;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+      background: #0f172a;
+      color: var(--text);
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 24px;
+    }
+    .card {
+      width: 100%;
+      max-width: 420px;
+      background: var(--surface);
+      border-radius: 14px;
+      padding: 28px 30px;
+      box-shadow: 0 20px 50px rgba(0, 0, 0, 0.35);
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      margin-bottom: 18px;
+    }
+    .logo {
+      width: 40px;
+      height: 40px;
+      border-radius: 10px;
+      background: var(--primary);
+      color: #fff;
+      font-weight: 700;
+      font-size: 18px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .badge {
+      display: inline-block;
+      background: #eff6ff;
+      color: #1d4ed8;
+      border: 1px solid #bfdbfe;
+      font-size: 11px;
+      font-weight: 600;
+      padding: 3px 8px;
+      border-radius: 999px;
+      margin-bottom: 10px;
+    }
+    h1 { margin: 0 0 6px; font-size: 20px; }
+    p { margin: 0 0 18px; font-size: 13px; color: var(--muted); line-height: 1.5; }
+    label {
+      display: block;
+      font-size: 12px;
+      font-weight: 600;
+      color: #334155;
+      margin-bottom: 6px;
+    }
+    input {
+      width: 100%;
+      padding: 10px 12px;
+      border: 1px solid #cbd5e1;
+      border-radius: 8px;
+      font-size: 14px;
+      outline: none;
+    }
+    input:focus {
+      border-color: var(--primary);
+      box-shadow: 0 0 0 3px rgba(234, 88, 12, 0.16);
+    }
+    .error-box {
+      display: none;
+      background: #fef2f2;
+      border: 1px solid #fecaca;
+      color: #b91c1c;
+      padding: 10px 12px;
+      border-radius: 8px;
+      font-size: 12.5px;
+      margin-bottom: 14px;
+    }
+    .btn {
+      width: 100%;
+      margin-top: 14px;
+      background: var(--primary);
+      color: #fff;
+      border: none;
+      border-radius: 8px;
+      padding: 11px 16px;
+      font-size: 14px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .btn:hover { background: var(--primary-hover); }
+    .btn:disabled { opacity: 0.6; cursor: not-allowed; }
+    .status {
+      margin-top: 10px;
+      text-align: center;
+      font-size: 12px;
+      color: var(--muted);
+      min-height: 16px;
+    }
+  </style>
+</head>
+<body>
+  <form id="unlockForm" class="card">
+    <div class="brand">
+      <div class="logo">W</div>
+      <div>
+        <div style="font-weight:700;font-size:15px;">WAKU Enterprise</div>
+        <div style="font-size:11.5px;color:#64748b;">Encrypted SQLite Vault</div>
+      </div>
+    </div>
+
+    <div class="badge">AES-256-GCM + scrypt</div>
+    <h1>Buka Vault Database</h1>
+    <p>
+      Seluruh database lokal Anda (<code>data/waku.db.enc</code>) terenkripsi penuh. Masukkan
+      <strong>Master Passphrase</strong> untuk mendekripsi dan membuka workspace.
+    </p>
+
+    <div id="errorBox" class="error-box"></div>
+
+    <label for="passphrase">Master Passphrase</label>
+    <input id="passphrase" type="password" autocomplete="current-password" placeholder="Masukkan Master Passphrase..." required autofocus />
+
+    <button id="unlockBtn" type="submit" class="btn">Buka Vault &amp; Masuk</button>
+    <div id="statusText" class="status"></div>
+  </form>
+
+  <script>
+    const form = document.getElementById('unlockForm');
+    const errorBox = document.getElementById('errorBox');
+    const statusText = document.getElementById('statusText');
+    const unlockBtn = document.getElementById('unlockBtn');
+    const passInput = document.getElementById('passphrase');
+
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      errorBox.style.display = 'none';
+      const passphrase = passInput.value;
+      if (!passphrase || passphrase.length < 8) {
+        errorBox.textContent = 'Master Passphrase minimal 8 karakter.';
+        errorBox.style.display = 'block';
+        return;
+      }
+
+      unlockBtn.disabled = true;
+      statusText.textContent = 'Mendekripsi vault & menjalankan backend...';
+
+      try {
+        const res = await window.wakuSetup.unlockVault({ passphrase });
+        if (!res || !res.ok) {
+          errorBox.textContent = res?.error || 'Gagal membuka vault.';
+          errorBox.style.display = 'block';
+          statusText.textContent = '';
+          unlockBtn.disabled = false;
+          passInput.select();
+        }
+      } catch (err) {
+        errorBox.textContent = err?.message || 'Terjadi kesalahan saat membuka vault.';
+        errorBox.style.display = 'block';
+        statusText.textContent = '';
+        unlockBtn.disabled = false;
+      }
+    });
+  </script>
+</body>
+</html>

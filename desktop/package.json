@@ -25,7 +25,9 @@
     "files": [
       "main.cjs",
       "preload.cjs",
+      "vault.cjs",
       "setup.html",
+      "unlock.html",
       "waku.ico",
       "server.cjs",
       "public/**/*"
