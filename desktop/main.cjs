@@ -704,13 +704,33 @@ ipcMain.handle('waku:save-and-start', async (_event, payload) => {
     };
   }
 
+  const customEncryptionKey =
+    typeof payload?.appEncryptionKey === 'string' ? payload.appEncryptionKey.trim() : '';
+  if (customEncryptionKey) {
+    if (customEncryptionKey.length < 16) {
+      return {
+        ok: false,
+        error: 'APP_ENCRYPTION_KEY minimal 16 karakter (atau kosongkan untuk auto-generate).',
+      };
+    }
+    if (/\s/.test(customEncryptionKey)) {
+      return {
+        ok: false,
+        error: 'APP_ENCRYPTION_KEY tidak boleh mengandung spasi atau baris baru.',
+      };
+    }
+  }
+
   const targetEnvPath = path.join(getPortableDataDir(), '.env');
   const hadPrevious = fs.existsSync(targetEnvPath);
   const previousContent = hadPrevious ? fs.readFileSync(targetEnvPath, 'utf8') : '';
   const previousParsed = parseSimpleEnv(targetEnvPath);
 
   const jwtSecret = previousParsed.JWT_SECRET || crypto.randomBytes(32).toString('hex');
-  const encryptionKey = previousParsed.APP_ENCRYPTION_KEY || crypto.randomBytes(32).toString('hex');
+  const encryptionKey =
+    customEncryptionKey ||
+    previousParsed.APP_ENCRYPTION_KEY ||
+    crypto.randomBytes(32).toString('hex');
 
   writeEnvFile(targetEnvPath, {
     DATABASE_URL: databaseUrl,

@@ -137,6 +137,33 @@
       cursor: pointer;
     }
     .toggle-btn:hover { background: #eff6ff; }
+    .input-row {
+      display: flex;
+      gap: 6px;
+      align-items: center;
+    }
+    .input-row input {
+      flex: 1;
+      min-width: 0;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 12.5px;
+    }
+    .mini-btn {
+      background: #f8fafc;
+      border: 1px solid #cbd5e1;
+      border-radius: 7px;
+      padding: 8px 10px;
+      font-size: 11.5px;
+      font-weight: 600;
+      color: #334155;
+      cursor: pointer;
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+    .mini-btn:hover {
+      background: #f1f5f9;
+      border-color: #94a3b8;
+    }
 
     .db-tabs {
       display: grid;
@@ -336,6 +363,25 @@
               <input id="databaseUrl" type="text" placeholder="postgresql://user:password@host:5432/wa-js" />
             </div>
           </div>
+
+          <div class="field" style="margin-top: 12px; padding-top: 12px; border-top: 1px dashed var(--border);">
+            <label for="appEncryptionKey">APP_ENCRYPTION_KEY (Opsional — untuk sinkronisasi antar komputer)</label>
+            <div class="input-row">
+              <input
+                id="appEncryptionKey"
+                type="password"
+                autocomplete="off"
+                spellcheck="false"
+                placeholder="Kosongkan untuk auto-generate, atau isi key yang sama di semua komputer"
+              />
+              <button type="button" id="toggleEncKeyBtn" class="mini-btn">Tampilkan</button>
+              <button type="button" id="genEncKeyBtn" class="mini-btn">Generate</button>
+              <button type="button" id="copyEncKeyBtn" class="mini-btn">Salin</button>
+            </div>
+            <div class="hint">
+              Digunakan untuk mengenkripsi kredensial Server GOWA &amp; SSH AI CLI di PostgreSQL. Pakai key yang sama di semua komputer yang terhubung ke database ini (min. 16 karakter jika diisi manual).
+            </div>
+          </div>
         </div>
       </div>
 
@@ -419,6 +465,42 @@
     const errorBox = document.getElementById('errorBox');
     const statusText = document.getElementById('statusText');
     const submitBtn = document.getElementById('submitBtn');
+    const appEncryptionKeyInput = document.getElementById('appEncryptionKey');
+    const toggleEncKeyBtn = document.getElementById('toggleEncKeyBtn');
+    const genEncKeyBtn = document.getElementById('genEncKeyBtn');
+    const copyEncKeyBtn = document.getElementById('copyEncKeyBtn');
+
+    toggleEncKeyBtn.addEventListener('click', () => {
+      const isHidden = appEncryptionKeyInput.type === 'password';
+      appEncryptionKeyInput.type = isHidden ? 'text' : 'password';
+      toggleEncKeyBtn.textContent = isHidden ? 'Sembunyikan' : 'Tampilkan';
+    });
+
+    genEncKeyBtn.addEventListener('click', () => {
+      const bytes = new Uint8Array(32);
+      window.crypto.getRandomValues(bytes);
+      const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+      appEncryptionKeyInput.value = hex;
+      appEncryptionKeyInput.type = 'text';
+      toggleEncKeyBtn.textContent = 'Sembunyikan';
+    });
+
+    copyEncKeyBtn.addEventListener('click', async () => {
+      const val = appEncryptionKeyInput.value.trim();
+      if (!val) return;
+      try {
+        await navigator.clipboard.writeText(val);
+        const orig = copyEncKeyBtn.textContent;
+        copyEncKeyBtn.textContent = 'Tersalin!';
+        setTimeout(() => {
+          copyEncKeyBtn.textContent = orig;
+        }, 1500);
+      } catch {
+        appEncryptionKeyInput.type = 'text';
+        toggleEncKeyBtn.textContent = 'Sembunyikan';
+        appEncryptionKeyInput.select();
+      }
+    });
 
     function setDbType(next) {
       dbType = next;
@@ -467,6 +549,7 @@
 
       let databaseUrl = '';
       let vaultPassphrase = '';
+      let appEncryptionKey = '';
       if (dbType === 'sqlite') {
         vaultPassphrase = document.getElementById('vaultPassphrase').value;
         const vaultConfirm = document.getElementById('vaultPassphraseConfirm').value;
@@ -501,12 +584,25 @@
           showError('DATABASE_URL harus diawali postgresql:// atau postgres://');
           return;
         }
+
+        appEncryptionKey = appEncryptionKeyInput.value.trim();
+        if (appEncryptionKey) {
+          if (appEncryptionKey.length < 16) {
+            showError('APP_ENCRYPTION_KEY minimal 16 karakter (atau kosongkan untuk auto-generate).');
+            return;
+          }
+          if (/\s/.test(appEncryptionKey)) {
+            showError('APP_ENCRYPTION_KEY tidak boleh mengandung spasi atau baris baru.');
+            return;
+          }
+        }
       }
 
       const payload = {
         dbType,
         databaseUrl,
         vaultPassphrase,
+        appEncryptionKey,
         gowa: {
           baseUrl: document.getElementById('gowaUrl').value.trim(),
           username: document.getElementById('gowaUser').value.trim(),
