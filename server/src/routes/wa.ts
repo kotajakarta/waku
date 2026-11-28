@@ -85,6 +85,37 @@ export function createWaRouter(
   const requireSendAccess = createRequireDeviceAccess(prisma, { requireSend: true });
 
   const directoryCache = new Map<string, { expiresAt: number; names: Map<string, string> }>();
+  const lastOutgoingAt = new Map<string, number>();
+
+  function recordOutgoingRead(userId: string, deviceDbId: string, chatJid: string): void {
+    const readUntil = Date.now() + 5000;
+    lastOutgoingAt.set(`${deviceDbId}:${chatJid}`, readUntil);
+    const readDate = new Date(readUntil);
+    void prisma.chatPreference
+      .upsert({
+        where: {
+          userId_deviceId_chatJid: {
+            userId,
+            deviceId: deviceDbId,
+            chatJid,
+          },
+        },
+        update: {
+          markedUnread: false,
+          lastReadAt: readDate,
+        },
+        create: {
+          userId,
+          deviceId: deviceDbId,
+          chatJid,
+          isPinned: false,
+          isArchived: false,
+          markedUnread: false,
+          lastReadAt: readDate,
+        },
+      })
+      .catch(() => undefined);
+  }
 
   async function getNameDirectory(deviceId: string): Promise<Map<string, string>> {
     const cached = directoryCache.get(deviceId);
@@ -256,8 +287,14 @@ export function createWaRouter(
         typeof chat.last_message_time === 'string'
           ? new Date(chat.last_message_time).getTime()
           : 0;
+      const outgoingReadMs = lastOutgoingAt.get(`${req.deviceAccess!.deviceDbId}:${jid}`) ?? 0;
+      const effectiveLastReadMs = Math.max(pref?.lastReadAt?.getTime() ?? 0, outgoingReadMs);
+      const isLastFromMe = Boolean(chat.last_message_from_me);
       const hasNewerMessage = Boolean(
-        pref?.lastReadAt && lastMsgMs > 0 && lastMsgMs > pref.lastReadAt.getTime()
+        !isLastFromMe &&
+          effectiveLastReadMs > 0 &&
+          lastMsgMs > 0 &&
+          lastMsgMs > effectiveLastReadMs
       );
       const isUnread = Boolean(pref?.markedUnread || baseUnread > 0 || hasNewerMessage);
 
@@ -465,6 +502,8 @@ export function createWaRouter(
       const gowaMessageId =
         typeof results?.message_id === 'string' ? results.message_id : null;
 
+      recordOutgoingRead(req.authUser!.id, req.deviceAccess!.deviceDbId, parsed.data.phone);
+
       void prisma.messageLog
         .create({
           data: {
@@ -509,6 +548,8 @@ export function createWaRouter(
       const gowaMessageId =
         typeof results?.message_id === 'string' ? results.message_id : null;
 
+      recordOutgoingRead(req.authUser!.id, req.deviceAccess!.deviceDbId, phone);
+
       await prisma.messageLog.create({
         data: {
           userId: req.authUser!.id,
@@ -550,6 +591,8 @@ export function createWaRouter(
 
       const gowaMessageId =
         typeof results?.message_id === 'string' ? results.message_id : null;
+
+      recordOutgoingRead(req.authUser!.id, req.deviceAccess!.deviceDbId, phone);
 
       await prisma.messageLog.create({
         data: {

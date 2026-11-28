@@ -544,4 +544,39 @@ describe('GOWA Proxy, IDOR & SSRF Guards', () => {
       .send({ phone: '628123456@s.whatsapp.net', action: 'start' });
     expect(forbiddenRes.status).toBe(403);
   });
+
+  it('allows blob: URLs in CSP img-src and media-src for local media previews', async () => {
+    const res = await request(app).get('/api/health');
+    expect(res.status).toBe(200);
+    const csp = String(res.headers['content-security-policy'] ?? '');
+    expect(csp).toContain("img-src 'self' data: blob:");
+    expect(csp).toContain("media-src 'self' data: blob:");
+  });
+
+  it('does not mark a chat as unread after sending an outgoing message', async () => {
+    const token = await loginAs('admin', 'Admin123!');
+
+    // Previously read at an older timestamp
+    await request(app)
+      .patch('/api/wa/dev-main/chats/628123456%40s.whatsapp.net/preferences')
+      .set('Authorization', `Bearer ${token}`)
+      .send({ lastReadAt: '2026-11-28T01:00:00Z', markedUnread: false });
+
+    // Send outgoing message
+    const sendRes = await request(app)
+      .post('/api/wa/dev-main/send/message')
+      .set('Authorization', `Bearer ${token}`)
+      .send({ phone: '628123456@s.whatsapp.net', message: 'Halo balik' });
+    expect(sendRes.status).toBe(200);
+
+    // Chat must NOT appear unread due to our own outgoing message
+    const chatsRes = await request(app)
+      .get('/api/wa/dev-main/chats')
+      .set('Authorization', `Bearer ${token}`);
+    const chat = (
+      chatsRes.body.results.data as Array<{ jid: string; is_unread?: boolean; unread_count?: number }>
+    ).find((c) => c.jid === '628123456@s.whatsapp.net');
+    expect(chat?.is_unread).toBe(false);
+    expect(chat?.unread_count).toBe(0);
+  });
 });

@@ -92,6 +92,7 @@ export function App() {
   const prevChatTimesRef = useRef<Map<string, string>>(new Map());
   const selectedChatJidRef = useRef<string | null>(null);
   const lastReadMessageIdRef = useRef<Map<string, string>>(new Map());
+  const recentlySentAtRef = useRef<Map<string, number>>(new Map());
   selectedChatJidRef.current = selectedChat?.jid ?? null;
 
   useEffect(() => {
@@ -163,8 +164,11 @@ export function App() {
 
         const mergedChats = incomingChats.map((chat) => {
           const prevTime = prevMap.get(chat.jid);
+          const sentRecently =
+            Date.now() - (recentlySentAtRef.current.get(chat.jid) ?? 0) < 10_000;
           const hasArrivedNew =
             hadBaseline &&
+            !sentRecently &&
             prevTime !== undefined &&
             chat.last_message_time !== prevTime &&
             (selectedChatJidRef.current !== chat.jid || document.hidden);
@@ -814,12 +818,16 @@ export function App() {
               onConsumeExternalDraft={() => setExternalDraft('')}
               onRefreshMessages={() => void fetchMessages(false)}
               onOptimisticMessage={(tempMsg) => {
+                recentlySentAtRef.current.set(tempMsg.chat_jid, Date.now());
                 setMessages((prev) => [...prev, tempMsg]);
               }}
               onOptimisticRevert={(tempId) => {
                 setMessages((prev) => prev.filter((m) => m.id !== tempId));
               }}
               onMessageSent={() => {
+                if (selectedChat) {
+                  recentlySentAtRef.current.set(selectedChat.jid, Date.now());
+                }
                 void fetchMessages(true);
                 void fetchChatsAndStatus(true);
               }}
