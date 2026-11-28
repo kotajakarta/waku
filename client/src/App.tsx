@@ -19,6 +19,7 @@ import {
   Megaphone,
   FileText,
   Terminal,
+  ArrowUpCircle,
 } from 'lucide-react';
 import { api, getStoredToken, setStoredToken } from './lib/api';
 import type {
@@ -42,6 +43,7 @@ import { ContactsCrmModal } from './components/ContactsCrmModal';
 import { TemplatesModal } from './components/TemplatesModal';
 import { BroadcastModal } from './components/BroadcastModal';
 import { AiCliModal } from './components/AiCliModal';
+import { UpdateModal, type DesktopUpdateInfo } from './components/UpdateModal';
 
 export function App() {
   const [user, setUser] = useState<UserProfile | null>(null);
@@ -70,7 +72,10 @@ export function App() {
   const [showTemplatesModal, setShowTemplatesModal] = useState(false);
   const [showBroadcastModal, setShowBroadcastModal] = useState(false);
   const [showAiModal, setShowAiModal] = useState(false);
+  const [showUpdateModal, setShowUpdateModal] = useState(false);
+  const [updateInfo, setUpdateInfo] = useState<DesktopUpdateInfo | null>(null);
   const [externalDraft, setExternalDraft] = useState('');
+  const isDesktopApp = Boolean(typeof window !== 'undefined' && window.wakuApp);
 
   const prevChatTimesRef = useRef<Map<string, string>>(new Map());
   const selectedChatJidRef = useRef<string | null>(null);
@@ -101,6 +106,19 @@ export function App() {
   useEffect(() => {
     void loadSession();
   }, [loadSession]);
+
+  useEffect(() => {
+    if (!user || !window.wakuApp) return;
+    const timer = window.setTimeout(() => {
+      void window.wakuApp
+        ?.checkForUpdates()
+        .then((res) => {
+          if (res?.ok) setUpdateInfo(res);
+        })
+        .catch(() => undefined);
+    }, 6000);
+    return () => window.clearTimeout(timer);
+  }, [user]);
 
   const fetchChatsAndStatus = useCallback(
     async (silent = false): Promise<void> => {
@@ -593,6 +611,29 @@ export function App() {
                 <Settings className="h-4 w-4 shrink-0" />
                 {!navCollapsed && <span>Pengaturan Akun</span>}
               </button>
+
+              {isDesktopApp && (
+                <button
+                  type="button"
+                  onClick={() => setShowUpdateModal(true)}
+                  title="Update Aplikasi"
+                  className={`w-full flex items-center justify-between px-2.5 py-2 rounded-md text-xs font-medium transition cursor-pointer ${
+                    updateInfo?.hasUpdate
+                      ? 'bg-orange-500/10 text-[var(--primary)] hover:bg-orange-500/15'
+                      : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
+                  } ${navCollapsed ? 'justify-center' : ''}`}
+                >
+                  <span className="flex items-center gap-2.5">
+                    <ArrowUpCircle className="h-4 w-4 shrink-0" />
+                    {!navCollapsed && <span>Update Aplikasi</span>}
+                  </span>
+                  {!navCollapsed && updateInfo?.hasUpdate && (
+                    <span className="px-1.5 py-0.5 rounded-full bg-[var(--primary)] text-white text-[10px] font-semibold">
+                      Baru
+                    </span>
+                  )}
+                </button>
+              )}
             </div>
           </div>
 
@@ -742,6 +783,14 @@ export function App() {
 
       {showAiModal && (
         <AiCliModal isAdmin={user.role === 'ADMIN'} onClose={() => setShowAiModal(false)} />
+      )}
+
+      {showUpdateModal && isDesktopApp && (
+        <UpdateModal
+          initialInfo={updateInfo}
+          onUpdateInfo={(info) => setUpdateInfo(info)}
+          onClose={() => setShowUpdateModal(false)}
+        />
       )}
     </div>
   );

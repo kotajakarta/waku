@@ -2,11 +2,25 @@
 
 const { contextBridge, ipcRenderer } = require('electron');
 
-// Hanya ekspos bridge setup/unlock saat memuat halaman lokal (file://)
+// Bridge setup/unlock hanya untuk halaman lokal (file://)
 if (window.location.protocol === 'file:') {
   contextBridge.exposeInMainWorld('wakuSetup', {
     getDefaults: () => ipcRenderer.invoke('waku:get-setup-defaults'),
     saveAndStart: (payload) => ipcRenderer.invoke('waku:save-and-start', payload),
     unlockVault: (payload) => ipcRenderer.invoke('waku:unlock-vault', payload),
+  });
+}
+
+// Bridge updater desktop hanya untuk aplikasi lokal loopback (127.0.0.1)
+if (window.location.hostname === '127.0.0.1' || window.location.hostname === 'localhost') {
+  contextBridge.exposeInMainWorld('wakuApp', {
+    getVersion: () => ipcRenderer.invoke('waku:get-version'),
+    checkForUpdates: () => ipcRenderer.invoke('waku:check-updates'),
+    installUpdate: () => ipcRenderer.invoke('waku:install-update'),
+    onUpdateProgress: (callback) => {
+      const listener = (_event, payload) => callback(payload);
+      ipcRenderer.on('waku:update-progress', listener);
+      return () => ipcRenderer.removeListener('waku:update-progress', listener);
+    },
   });
 }

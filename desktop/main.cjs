@@ -13,11 +13,18 @@ const {
   encryptJsonToVault,
   decryptJsonFromVault,
 } = require('./vault.cjs');
+const {
+  checkLatestRelease,
+  downloadAndVerifyRelease,
+  scheduleWindowsPortableReplace,
+} = require('./updater.cjs');
 
 let mainWindow = null;
 let serverProc = null;
 let activeVault = null;
 let isQuitting = false;
+let cachedReleaseInfo = null;
+let updateInProgress = false;
 
 function findFreePort(preferred) {
   return new Promise((resolve) => {
@@ -409,6 +416,93 @@ async function startBackendWithRuntimeEnv({ cwd, envPath, extraEnv = {} }) {
     throw new Error(reason);
   }
 }
+
+ipcMain.handle('waku:get-version', () => {
+  return {
+    version: app.getVersion(),
+    isPortable: Boolean(process.env.PORTABLE_EXECUTABLE_FILE),
+    platform: process.platform,
+  };
+});
+
+ipcMain.handle('waku:check-updates', async () => {
+  try {
+    const info = await checkLatestRelease(app.getVersion());
+    cachedReleaseInfo = info;
+    return { ok: true, ...info };
+  } catch (err) {
+    return {
+      ok: false,
+      currentVersion: app.getVersion(),
+      error: err instanceof Error ? err.message : 'Gagal memeriksa pembaruan dari GitHub.',
+    };
+  }
+});
+
+ipcMain.handle('waku:install-update', async () => {
+  if (updateInProgress) {
+    return { ok: false, error: 'Proses update sedang berjalan.' };
+  }
+  updateInProgress = true;
+
+  const emitProgress = (payload) => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('waku:update-progress', payload);
+    }
+  };
+
+  try {
+    const info = cachedReleaseInfo?.hasUpdate
+      ? cachedReleaseInfo
+      : await checkLatestRelease(app.getVersion());
+    cachedReleaseInfo = info;
+
+    if (!info.hasUpdate || !info.downloadUrl) {
+      updateInProgress = false;
+      return { ok: false, error: 'Aplikasi sudah menggunakan versi terbaru.' };
+    }
+
+    if (process.platform !== 'win32') {
+      updateInProgress = false;
+      return {
+        ok: false,
+        error: 'Auto-replace binary hanya tersedia di Windows. Silakan unduh manual dari GitHub Releases.',
+      };
+    }
+
+    const currentExePath = process.env.PORTABLE_EXECUTABLE_FILE || process.execPath;
+    const downloadedExePath = path.join(path.dirname(currentExePath), 'waku.exe.new');
+
+    emitProgress({ stage: 'downloading', percent: 0, downloadedBytes: 0, totalBytes: info.assetSize });
+
+    await downloadAndVerifyRelease(
+      info.downloadUrl,
+      downloadedExePath,
+      info.expectedSha256,
+      `WAKU-Desktop/${app.getVersion()}`,
+      ({ percent, downloadedBytes, totalBytes }) => {
+        emitProgress({ stage: 'downloading', percent, downloadedBytes, totalBytes });
+      }
+    );
+
+    // Pastikan seluruh data SQLite Vault tersimpan & terenkripsi sebelum waku.exe diganti
+    emitProgress({ stage: 'syncing_vault', percent: 100 });
+    await lockAndCloseActiveVault();
+
+    emitProgress({ stage: 'restarting', percent: 100 });
+    scheduleWindowsPortableReplace({ currentExePath, downloadedExePath });
+
+    isQuitting = true;
+    setTimeout(() => app.exit(0), 250);
+    return { ok: true };
+  } catch (err) {
+    updateInProgress = false;
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Gagal memasang update.',
+    };
+  }
+});
 
 ipcMain.handle('waku:get-setup-defaults', () => {
   const existingPath = resolveEnvPath();

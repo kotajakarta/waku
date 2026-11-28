@@ -1,6 +1,6 @@
 {
   "name": "waku-desktop",
-  "version": "1.0.0",
+  "version": "1.2.0",
   "description": "WAKU — Enterprise Messaging Desktop Application",
   "private": true,
   "main": "main.cjs",
@@ -26,6 +26,7 @@
       "main.cjs",
       "preload.cjs",
       "vault.cjs",
+      "updater.cjs",
       "setup.html",
       "unlock.html",
       "waku.ico",
