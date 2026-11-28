@@ -811,7 +811,9 @@ const MIME_EXT_MAP: Record<string, string> = {
   'image/webp': '.webp',
   'video/mp4': '.mp4',
   'video/webm': '.webm',
+  'video/quicktime': '.mov',
   'video/3gpp': '.3gp',
+  'video/x-matroska': '.mkv',
   'audio/ogg': '.ogg',
   'audio/mpeg': '.mp3',
   'audio/mp4': '.m4a',
@@ -831,6 +833,196 @@ const MIME_EXT_MAP: Record<string, string> = {
   'text/csv': '.csv',
   'application/json': '.json',
 };
+
+const EXT_MIME_MAP: Record<string, string> = {
+  '.mp4': 'video/mp4',
+  '.m4v': 'video/mp4',
+  '.webm': 'video/webm',
+  '.mov': 'video/quicktime',
+  '.3gp': 'video/3gpp',
+  '.mkv': 'video/x-matroska',
+  '.ogg': 'audio/ogg',
+  '.oga': 'audio/ogg',
+  '.opus': 'audio/ogg',
+  '.mp3': 'audio/mpeg',
+  '.m4a': 'audio/mp4',
+  '.wav': 'audio/wav',
+  '.aac': 'audio/aac',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.png': 'image/png',
+  '.gif': 'image/gif',
+  '.webp': 'image/webp',
+  '.pdf': 'application/pdf',
+};
+
+function detectMimeFromMagicBytes(buffer: Buffer): string | null {
+  if (buffer.length < 4) return null;
+
+  // ISO Base Media File Format (MP4, MOV, 3GP, M4A): "ftyp" at byte offset 4
+  if (buffer.length >= 12 && buffer.subarray(4, 8).toString('ascii') === 'ftyp') {
+    const brand = buffer.subarray(8, 12).toString('ascii');
+    if (brand === 'qt  ') return 'video/quicktime';
+    if (brand.startsWith('3gp')) return 'video/3gpp';
+    if (brand === 'M4A ') return 'audio/mp4';
+    return 'video/mp4';
+  }
+
+  // WebM / Matroska EBML header
+  if (buffer[0] === 0x1a && buffer[1] === 0x45 && buffer[2] === 0xdf && buffer[3] === 0xa3) {
+    return 'video/webm';
+  }
+
+  // Ogg container
+  if (buffer.subarray(0, 4).toString('ascii') === 'OggS') {
+    return 'audio/ogg';
+  }
+
+  // MP3 (ID3 tag or MPEG audio frame sync)
+  if (
+    buffer.subarray(0, 3).toString('ascii') === 'ID3' ||
+    (buffer[0] === 0xff && (buffer[1] === 0xfb || buffer[1] === 0xf3 || buffer[1] === 0xf2))
+  ) {
+    return 'audio/mpeg';
+  }
+
+  // RIFF container (WEBP / WAV)
+  if (buffer.length >= 12 && buffer.subarray(0, 4).toString('ascii') === 'RIFF') {
+    const fourcc = buffer.subarray(8, 12).toString('ascii');
+    if (fourcc === 'WEBP') return 'image/webp';
+    if (fourcc === 'WAVE') return 'audio/wav';
+  }
+
+  // PNG
+  if (buffer[0] === 0x89 && buffer[1] === 0x50 && buffer[2] === 0x4e && buffer[3] === 0x47) {
+    return 'image/png';
+  }
+
+  // JPEG
+  if (buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff) {
+    return 'image/jpeg';
+  }
+
+  // GIF
+  if (buffer.subarray(0, 4).toString('ascii') === 'GIF8') {
+    return 'image/gif';
+  }
+
+  // PDF
+  if (buffer.subarray(0, 4).toString('ascii') === '%PDF') {
+    return 'application/pdf';
+  }
+
+  return null;
+}
+
+function resolveMediaContentType(
+  rawContentType: string,
+  filename: string,
+  resolvedUrl: string,
+  buffer: Buffer
+): string {
+  const normalized = (rawContentType.split(';')[0] ?? '').trim().toLowerCase();
+  const isGeneric =
+    !normalized ||
+    normalized === 'application/octet-stream' ||
+    normalized === 'binary/octet-stream';
+
+  if (!isGeneric) {
+    return rawContentType;
+  }
+
+  const fromMagic = detectMimeFromMagicBytes(buffer);
+  if (fromMagic) {
+    return fromMagic;
+  }
+
+  const extFromName = path.posix.extname(filename).toLowerCase();
+  if (extFromName && EXT_MIME_MAP[extFromName]) {
+    return EXT_MIME_MAP[extFromName];
+  }
+
+  try {
+    const pathname = new URL(resolvedUrl).pathname;
+    const extFromUrl = path.posix.extname(pathname).toLowerCase();
+    if (extFromUrl && EXT_MIME_MAP[extFromUrl]) {
+      return EXT_MIME_MAP[extFromUrl];
+    }
+  } catch {
+    // ignore invalid URL
+  }
+
+  return 'application/octet-stream';
+}
+
+function sendMediaResponse(
+  req: Request,
+  res: Response,
+  options: {
+    buffer: Buffer;
+    contentType: string;
+    finalFilename: string;
+    isDownload: boolean;
+  }
+): void {
+  const { buffer, contentType, finalFilename, isDownload } = options;
+  const asciiFallback = finalFilename.replace(/[^\x20-\x7e]/g, '_');
+  const disposition = isDownload ? 'attachment' : 'inline';
+  const total = buffer.length;
+
+  res.setHeader('Content-Type', contentType);
+  res.setHeader(
+    'Content-Disposition',
+    `${disposition}; filename="${asciiFallback}"; filename*=UTF-8''${encodeURIComponent(finalFilename)}`
+  );
+  res.setHeader('Cache-Control', 'private, max-age=300');
+  res.setHeader('Accept-Ranges', 'bytes');
+
+  const rangeHeader = req.headers.range;
+  if (typeof rangeHeader === 'string' && rangeHeader.startsWith('bytes=') && total > 0) {
+    const spec = rangeHeader.slice(6).split(',')[0]?.trim() ?? '';
+    const dashIdx = spec.indexOf('-');
+    if (dashIdx === -1) {
+      res.status(416).setHeader('Content-Range', `bytes */${total}`).end();
+      return;
+    }
+
+    const startPart = spec.slice(0, dashIdx).trim();
+    const endPart = spec.slice(dashIdx + 1).trim();
+
+    let start: number;
+    let end: number;
+
+    if (!startPart && endPart) {
+      // Suffix byte range: bytes=-<suffixLength>
+      const suffixLen = Number.parseInt(endPart, 10);
+      if (!Number.isFinite(suffixLen) || suffixLen <= 0) {
+        res.status(416).setHeader('Content-Range', `bytes */${total}`).end();
+        return;
+      }
+      start = Math.max(total - suffixLen, 0);
+      end = total - 1;
+    } else {
+      start = Number.parseInt(startPart, 10);
+      end = endPart ? Number.parseInt(endPart, 10) : total - 1;
+      if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || start >= total || start > end) {
+        res.status(416).setHeader('Content-Range', `bytes */${total}`).end();
+        return;
+      }
+      end = Math.min(end, total - 1);
+    }
+
+    const chunk = buffer.subarray(start, end + 1);
+    res.status(206);
+    res.setHeader('Content-Range', `bytes ${start}-${end}/${total}`);
+    res.setHeader('Content-Length', String(chunk.length));
+    res.send(chunk);
+    return;
+  }
+
+  res.setHeader('Content-Length', String(total));
+  res.send(buffer);
+}
 
 function sanitizeFilename(input: string): string {
   const base = path.posix.basename(input.replace(/\\/g, '/'));
@@ -910,21 +1102,24 @@ function resolveDownloadFilename(
       const isDownload = req.query.download === '1' || req.query.download === 'true';
 
       const media = await gowa.fetchMedia(resolved);
+      const resolvedContentType = resolveMediaContentType(
+        media.contentType,
+        requestedFilename,
+        resolved,
+        media.buffer
+      );
       const finalFilename = resolveDownloadFilename(
         requestedFilename,
         resolved,
-        media.contentType
+        resolvedContentType
       );
-      const asciiFallback = finalFilename.replace(/[^\x20-\x7e]/g, '_');
-      const disposition = isDownload ? 'attachment' : 'inline';
 
-      res.setHeader('Content-Type', media.contentType);
-      res.setHeader(
-        'Content-Disposition',
-        `${disposition}; filename="${asciiFallback}"; filename*=UTF-8''${encodeURIComponent(finalFilename)}`
-      );
-      res.setHeader('Cache-Control', 'private, max-age=300');
-      res.send(media.buffer);
+      sendMediaResponse(req, res, {
+        buffer: media.buffer,
+        contentType: resolvedContentType,
+        finalFilename,
+        isDownload,
+      });
     }
   );
 
@@ -949,21 +1144,24 @@ function resolveDownloadFilename(
       const isDownload = req.query.download === '1' || req.query.download === 'true';
 
       const media = await gowa.fetchMedia(resolved);
+      const resolvedContentType = resolveMediaContentType(
+        media.contentType,
+        requestedFilename,
+        resolved,
+        media.buffer
+      );
       const finalFilename = resolveDownloadFilename(
         requestedFilename,
         resolved,
-        media.contentType
+        resolvedContentType
       );
-      const asciiFallback = finalFilename.replace(/[^\x20-\x7e]/g, '_');
-      const disposition = isDownload ? 'attachment' : 'inline';
 
-      res.setHeader('Content-Type', media.contentType);
-      res.setHeader(
-        'Content-Disposition',
-        `${disposition}; filename="${asciiFallback}"; filename*=UTF-8''${encodeURIComponent(finalFilename)}`
-      );
-      res.setHeader('Cache-Control', 'private, max-age=300');
-      res.send(media.buffer);
+      sendMediaResponse(req, res, {
+        buffer: media.buffer,
+        contentType: resolvedContentType,
+        finalFilename,
+        isDownload,
+      });
     }
   );
 

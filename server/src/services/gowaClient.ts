@@ -108,6 +108,48 @@ export function createGowaClient(config: GowaClientConfig): GowaClient {
 
   const avatarCache = new Map<string, { expiresAt: number; data: unknown }>();
   const mediaDownloadCache = new Map<string, { expiresAt: number; data: GowaDownloadedMedia }>();
+  const mediaBufferCache = new Map<string, { expiresAt: number; data: GowaMediaResult }>();
+  const MEDIA_CACHE_TTL_MS = 2 * 60 * 1000;
+  const MEDIA_CACHE_MAX_TOTAL_BYTES = 50 * 1024 * 1024;
+  const MEDIA_CACHE_MAX_SINGLE_BYTES = 30 * 1024 * 1024;
+  const MEDIA_CACHE_MAX_ENTRIES = 20;
+  let mediaBufferCacheBytes = 0;
+
+  function pruneMediaBufferCache(now: number): void {
+    for (const [key, entry] of mediaBufferCache) {
+      if (entry.expiresAt <= now) {
+        mediaBufferCacheBytes -= entry.data.buffer.length;
+        mediaBufferCache.delete(key);
+      }
+    }
+  }
+
+  function setMediaBufferCache(url: string, data: GowaMediaResult): void {
+    const size = data.buffer.length;
+    if (size === 0 || size > MEDIA_CACHE_MAX_SINGLE_BYTES) return;
+    const now = Date.now();
+    pruneMediaBufferCache(now);
+
+    const existing = mediaBufferCache.get(url);
+    if (existing) {
+      mediaBufferCacheBytes -= existing.data.buffer.length;
+      mediaBufferCache.delete(url);
+    }
+
+    while (
+      mediaBufferCache.size >= MEDIA_CACHE_MAX_ENTRIES ||
+      mediaBufferCacheBytes + size > MEDIA_CACHE_MAX_TOTAL_BYTES
+    ) {
+      const oldestKey = mediaBufferCache.keys().next().value;
+      if (!oldestKey) break;
+      const oldest = mediaBufferCache.get(oldestKey);
+      if (oldest) mediaBufferCacheBytes -= oldest.data.buffer.length;
+      mediaBufferCache.delete(oldestKey);
+    }
+
+    mediaBufferCache.set(url, { expiresAt: now + MEDIA_CACHE_TTL_MS, data });
+    mediaBufferCacheBytes += size;
+  }
 
   async function requestJson(
     endpoint: string,
@@ -335,7 +377,7 @@ export function createGowaClient(config: GowaClientConfig): GowaClient {
       }
       const data = (await requestJson(
         `/message/${encodeURIComponent(messageId)}/download?phone=${encodeURIComponent(phone)}`,
-        { deviceId }
+        { deviceId, timeoutMs: 60_000 }
       )) as GowaDownloadedMedia;
       if (data && (data.file_url || data.file_path)) {
         mediaDownloadCache.set(key, { expiresAt: Date.now() + 30 * 60 * 1000, data });
@@ -349,6 +391,16 @@ export function createGowaClient(config: GowaClientConfig): GowaClient {
         throw new GowaApiError('Media URL host is not allowed', 400);
       }
 
+      const now = Date.now();
+      const cached = mediaBufferCache.get(resolvedUrl);
+      if (cached && cached.expiresAt > now) {
+        return cached.data;
+      }
+      if (cached) {
+        mediaBufferCacheBytes -= cached.data.buffer.length;
+        mediaBufferCache.delete(resolvedUrl);
+      }
+
       const headers: Record<string, string> = {};
       if (new URL(resolvedUrl).origin === new URL(baseUrl).origin && authHeader) {
         headers.Authorization = authHeader;
@@ -360,7 +412,9 @@ export function createGowaClient(config: GowaClientConfig): GowaClient {
       }
       const contentType = res.headers.get('content-type') || 'application/octet-stream';
       const arrayBuf = await res.arrayBuffer();
-      return { contentType, buffer: Buffer.from(arrayBuf) };
+      const result: GowaMediaResult = { contentType, buffer: Buffer.from(arrayBuf) };
+      setMediaBufferCache(resolvedUrl, result);
+      return result;
     },
   };
 }

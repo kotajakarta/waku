@@ -277,12 +277,31 @@ function setupGowaTestApp(): {
       ],
     }),
     getAvatar: async () => ({ url: 'https://pps.whatsapp.net/pic.jpg' }),
-    downloadMessageMedia: async (_deviceId: string, messageId: string, _phone: string) => ({
-      message_id: messageId,
-      file_url: 'https://gowa.example.test/statics/media/decrypted-doc-no-ext',
-      file_path: 'statics/media/decrypted-doc-no-ext',
-    }),
+    downloadMessageMedia: async (_deviceId: string, messageId: string, _phone: string) => {
+      if (messageId === 'm-video-1') {
+        return {
+          message_id: messageId,
+          file_url: 'https://gowa.example.test/statics/media/clip-demo.mp4',
+          file_path: 'statics/media/clip-demo.mp4',
+          filename: 'clip-demo.mp4',
+          media_type: 'video',
+        };
+      }
+      return {
+        message_id: messageId,
+        file_url: 'https://gowa.example.test/statics/media/decrypted-doc-no-ext',
+        file_path: 'statics/media/decrypted-doc-no-ext',
+      };
+    },
     fetchMedia: async (url: string) => {
+      if (url.includes('clip-demo.mp4')) {
+        // Real GOWA returns application/octet-stream for MP4 files with ftypmp42 header
+        const mp4Bytes = Buffer.concat([
+          Buffer.from('00000018667479706d70343200000000', 'hex'),
+          Buffer.from('0123456789abcdef'),
+        ]);
+        return { contentType: 'application/octet-stream', buffer: mp4Bytes };
+      }
       if (url.includes('doc-no-ext')) {
         return { contentType: 'application/pdf', buffer: Buffer.from('%PDF-1.4') };
       }
@@ -578,5 +597,56 @@ describe('GOWA Proxy, IDOR & SSRF Guards', () => {
     ).find((c) => c.jid === '628123456@s.whatsapp.net');
     expect(chat?.is_unread).toBe(false);
     expect(chat?.unread_count).toBe(0);
+  });
+
+  it('infers video/mp4 Content-Type and supports HTTP Range requests (206/416) for video playback', async () => {
+    const token = await loginAs('admin', 'Admin123!');
+
+    // Full request: should infer video/mp4 instead of application/octet-stream and advertise Accept-Ranges
+    const fullRes = await request(app)
+      .get('/api/wa/dev-main/messages/m-video-1/media')
+      .query({ phone: '628123456@s.whatsapp.net', filename: 'clip-demo.mp4' })
+      .set('Authorization', `Bearer ${token}`);
+
+    expect(fullRes.status).toBe(200);
+    expect(fullRes.headers['content-type']).toContain('video/mp4');
+    expect(fullRes.headers['accept-ranges']).toBe('bytes');
+    expect(fullRes.headers['content-length']).toBe('32');
+
+    // Partial Range request (bytes=0-7)
+    const partialRes = await request(app)
+      .get('/api/wa/dev-main/messages/m-video-1/media')
+      .query({ phone: '628123456@s.whatsapp.net', filename: 'clip-demo.mp4' })
+      .set('Authorization', `Bearer ${token}`)
+      .set('Range', 'bytes=0-7');
+
+    expect(partialRes.status).toBe(206);
+    expect(partialRes.headers['content-type']).toContain('video/mp4');
+    expect(partialRes.headers['accept-ranges']).toBe('bytes');
+    expect(partialRes.headers['content-range']).toBe('bytes 0-7/32');
+    expect(partialRes.headers['content-length']).toBe('8');
+    expect(Buffer.from(partialRes.body).toString('hex')).toBe('0000001866747970');
+
+    // Open-ended Range request (bytes=16-)
+    const openRes = await request(app)
+      .get('/api/wa/dev-main/messages/m-video-1/media')
+      .query({ phone: '628123456@s.whatsapp.net', filename: 'clip-demo.mp4' })
+      .set('Authorization', `Bearer ${token}`)
+      .set('Range', 'bytes=16-');
+
+    expect(openRes.status).toBe(206);
+    expect(openRes.headers['content-range']).toBe('bytes 16-31/32');
+    expect(openRes.headers['content-length']).toBe('16');
+    expect(Buffer.from(openRes.body).toString('utf8')).toBe('0123456789abcdef');
+
+    // Unsatisfiable Range request
+    const badRangeRes = await request(app)
+      .get('/api/wa/dev-main/messages/m-video-1/media')
+      .query({ phone: '628123456@s.whatsapp.net', filename: 'clip-demo.mp4' })
+      .set('Authorization', `Bearer ${token}`)
+      .set('Range', 'bytes=9999-');
+
+    expect(badRangeRes.status).toBe(416);
+    expect(badRangeRes.headers['content-range']).toBe('bytes */32');
   });
 });

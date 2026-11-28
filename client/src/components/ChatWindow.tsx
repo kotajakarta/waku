@@ -1156,12 +1156,14 @@ export function ChatWindow({
                         <video
                           src={mediaSrc}
                           controls
+                          preload="metadata"
+                          playsInline
                           className="max-h-72 rounded-md mb-1.5 bg-black"
                         />
                       )}
 
                       {mediaSrc && !mediaType.includes('once') && mediaType.includes('audio') && (
-                        <audio src={mediaSrc} controls className="max-w-full mb-1.5" />
+                        <audio src={mediaSrc} controls preload="metadata" className="max-w-full mb-1.5" />
                       )}
 
                       {mediaSrc &&
