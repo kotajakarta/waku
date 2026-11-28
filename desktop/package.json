@@ -1,6 +1,6 @@
 {
   "name": "waku-desktop",
-  "version": "1.2.2",
+  "version": "1.2.3",
   "description": "WAKU — Enterprise Messaging Desktop Application",
   "private": true,
   "main": "main.cjs",

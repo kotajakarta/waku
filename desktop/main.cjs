@@ -1,6 +1,6 @@
 'use strict';
 
-const { app, BrowserWindow, dialog, ipcMain, shell, utilityProcess } = require('electron');
+const { app, BrowserWindow, dialog, ipcMain, safeStorage, shell, utilityProcess } = require('electron');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const http = require('node:http');
@@ -159,6 +159,52 @@ function resolveVaultDir() {
   );
 }
 
+const CONFIG_MAGIC = Buffer.from('WAKU_CFG_V1\0', 'utf8');
+
+function resolveEncryptedConfigPath() {
+  const launchDir = getLaunchDir();
+  const execDir = path.dirname(process.execPath);
+  const candidates = [path.join(launchDir, 'data', 'config.enc')];
+  if (execDir !== launchDir) {
+    candidates.push(path.join(execDir, 'data', 'config.enc'));
+  }
+  if (!isLaunchDirWritable()) {
+    candidates.push(path.join(app.getPath('userData'), 'config.enc'));
+  }
+  return candidates.find((p) => fs.existsSync(p)) || null;
+}
+
+function writeEncryptedConfig(targetPath, entries) {
+  if (!safeStorage.isEncryptionAvailable()) {
+    throw new Error(
+      'Enkripsi sistem operasi (Windows DPAPI / Keychain) tidak tersedia sehingga konfigurasi tidak dapat disimpan secara terenkripsi.'
+    );
+  }
+  fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+  const encryptedPayload = safeStorage.encryptString(JSON.stringify(entries));
+  const outBuf = Buffer.concat([CONFIG_MAGIC, encryptedPayload]);
+  const tmpPath = `${targetPath}.tmp`;
+  fs.writeFileSync(tmpPath, outBuf, { mode: 0o600 });
+  fs.renameSync(tmpPath, targetPath);
+}
+
+function readEncryptedConfig(filePath) {
+  if (!safeStorage.isEncryptionAvailable()) {
+    throw new Error('Enkripsi sistem operasi (Windows DPAPI / Keychain) tidak tersedia.');
+  }
+  const raw = fs.readFileSync(filePath);
+  if (raw.length <= CONFIG_MAGIC.length || !raw.subarray(0, CONFIG_MAGIC.length).equals(CONFIG_MAGIC)) {
+    throw new Error('Format file config.enc tidak valid atau rusak.');
+  }
+  const payload = raw.subarray(CONFIG_MAGIC.length);
+  const plaintext = safeStorage.decryptString(payload);
+  const parsed = JSON.parse(plaintext);
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error('Isi konfigurasi terenkripsi tidak valid.');
+  }
+  return parsed;
+}
+
 function resolveEnvPath() {
   const launchDir = getLaunchDir();
   const execDir = path.dirname(process.execPath);
@@ -202,21 +248,6 @@ function parseSimpleEnv(filePath) {
     out[key] = val;
   }
   return out;
-}
-
-function sanitizeEnvValue(val) {
-  return String(val ?? '')
-    .replace(/[\r\n]/g, '')
-    .replace(/\\/g, '\\\\')
-    .replace(/"/g, '\\"');
-}
-
-function writeEnvFile(targetPath, entries) {
-  fs.mkdirSync(path.dirname(targetPath), { recursive: true });
-  const lines = Object.entries(entries).map(
-    ([key, val]) => `${key}="${sanitizeEnvValue(val)}"`
-  );
-  fs.writeFileSync(targetPath, `${lines.join('\n')}\n`, { mode: 0o600 });
 }
 
 function stopBackendSync() {
@@ -505,6 +536,23 @@ ipcMain.handle('waku:install-update', async () => {
 });
 
 ipcMain.handle('waku:get-setup-defaults', () => {
+  const encPath = resolveEncryptedConfigPath();
+  if (encPath) {
+    try {
+      const cfg = readEncryptedConfig(encPath);
+      const dbUrl = typeof cfg.DATABASE_URL === 'string' ? cfg.DATABASE_URL : '';
+      return {
+        dbType:
+          dbUrl.startsWith('postgresql://') || dbUrl.startsWith('postgres://')
+            ? 'postgres'
+            : 'sqlite',
+        gowaUrl: typeof cfg.URL_API === 'string' ? cfg.URL_API : '',
+        gowaDevice: typeof cfg.DEVICE_ID === 'string' ? cfg.DEVICE_ID : '',
+      };
+    } catch {
+      // ignore unreadable encrypted config (e.g., copied from another machine)
+    }
+  }
   const existingPath = resolveEnvPath();
   const parsed = parseSimpleEnv(existingPath);
   const dbUrl = parsed.DATABASE_URL || '';
@@ -805,36 +853,51 @@ ipcMain.handle('waku:save-and-start', async (_event, payload) => {
     }
   }
 
-  const targetEnvPath = path.join(getPortableDataDir(), '.env');
-  const hadPrevious = fs.existsSync(targetEnvPath);
-  const previousContent = hadPrevious ? fs.readFileSync(targetEnvPath, 'utf8') : '';
-  const previousParsed = parseSimpleEnv(targetEnvPath);
+  if (!safeStorage.isEncryptionAvailable()) {
+    return {
+      ok: false,
+      error:
+        'Enkripsi sistem operasi (Windows DPAPI / Keychain) tidak tersedia. Konfigurasi PostgreSQL tidak disimpan dalam bentuk plaintext.',
+    };
+  }
 
-  const jwtSecret = previousParsed.JWT_SECRET || crypto.randomBytes(32).toString('hex');
+  const dataDir = getPortableDataDir();
+  const targetConfigPath = path.join(dataDir, 'config.enc');
+  const legacyEnvPath = path.join(dataDir, '.env');
+
+  let previousParsed = {};
+  if (fs.existsSync(targetConfigPath)) {
+    try {
+      previousParsed = readEncryptedConfig(targetConfigPath);
+    } catch {
+      previousParsed = {};
+    }
+  } else if (fs.existsSync(legacyEnvPath)) {
+    previousParsed = parseSimpleEnv(legacyEnvPath);
+  }
+
+  const jwtSecret =
+    (typeof previousParsed.JWT_SECRET === 'string' && previousParsed.JWT_SECRET) ||
+    crypto.randomBytes(32).toString('hex');
   const encryptionKey =
     customEncryptionKey ||
-    previousParsed.APP_ENCRYPTION_KEY ||
+    (typeof previousParsed.APP_ENCRYPTION_KEY === 'string' && previousParsed.APP_ENCRYPTION_KEY) ||
     crypto.randomBytes(32).toString('hex');
 
-  writeEnvFile(targetEnvPath, {
+  const runtimeEnv = {
     DATABASE_URL: databaseUrl,
     JWT_SECRET: jwtSecret,
     APP_ENCRYPTION_KEY: encryptionKey,
-  });
+  };
 
   let port;
   try {
     const started = await startBackendWithRuntimeEnv({
-      cwd: path.dirname(targetEnvPath),
-      envPath: targetEnvPath,
+      cwd: dataDir,
+      extraEnv: runtimeEnv,
     });
     port = started.port;
   } catch (err) {
-    if (hadPrevious) {
-      fs.writeFileSync(targetEnvPath, previousContent, { mode: 0o600 });
-    } else if (fs.existsSync(targetEnvPath)) {
-      fs.unlinkSync(targetEnvPath);
-    }
     return {
       ok: false,
       error: `Gagal terhubung ke database:\n${err instanceof Error ? err.message : String(err)}`,
@@ -860,6 +923,23 @@ ipcMain.handle('waku:save-and-start', async (_event, payload) => {
     };
   }
 
+  try {
+    writeEncryptedConfig(targetConfigPath, runtimeEnv);
+    if (fs.existsSync(legacyEnvPath)) {
+      try {
+        fs.unlinkSync(legacyEnvPath);
+      } catch {
+        // best-effort cleanup of legacy plaintext .env
+      }
+    }
+  } catch (err) {
+    stopBackendSync();
+    return {
+      ok: false,
+      error: `Gagal menyimpan konfigurasi terenkripsi: ${err instanceof Error ? err.message : String(err)}`,
+    };
+  }
+
   const win = ensureWindow();
   await win.loadURL(`http://127.0.0.1:${port}`);
   return { ok: true };
@@ -872,10 +952,87 @@ async function boot() {
     return;
   }
 
+  const encConfigPath = resolveEncryptedConfigPath();
+  if (encConfigPath) {
+    let runtimeEnv;
+    try {
+      runtimeEnv = readEncryptedConfig(encConfigPath);
+    } catch (err) {
+      const choice = await dialog.showMessageBox({
+        type: 'error',
+        title: 'WAKU — Konfigurasi Terenkripsi Tidak Dapat Dibuka',
+        message:
+          'File konfigurasi terenkripsi (data/config.enc) tidak dapat didekripsi di komputer atau akun Windows ini.',
+        detail: err instanceof Error ? err.message : String(err),
+        buttons: ['Pengaturan Koneksi', 'Tutup'],
+        defaultId: 0,
+        cancelId: 1,
+      });
+      if (choice.response === 0) {
+        openSetupWindow();
+      } else {
+        app.quit();
+      }
+      return;
+    }
+
+    try {
+      const { port } = await startBackendWithRuntimeEnv({
+        cwd: path.dirname(encConfigPath),
+        extraEnv: runtimeEnv,
+      });
+      const win = ensureWindow();
+      void win.loadURL(`http://127.0.0.1:${port}`);
+    } catch (err) {
+      const choice = await dialog.showMessageBox({
+        type: 'error',
+        title: 'WAKU — Gagal Terhubung ke Database',
+        message: 'Backend gagal dijalankan dengan konfigurasi saat ini.',
+        detail: err instanceof Error ? err.message : String(err),
+        buttons: ['Pengaturan Koneksi', 'Tutup'],
+        defaultId: 0,
+        cancelId: 1,
+      });
+      if (choice.response === 0) {
+        openSetupWindow();
+      } else {
+        app.quit();
+      }
+    }
+    return;
+  }
+
   const envPath = resolveEnvPath();
   if (!envPath) {
     openSetupWindow();
     return;
+  }
+
+  // Migrasi otomatis data/.env lama ke data/config.enc terenkripsi (Windows DPAPI / Keychain)
+  const devRepoEnvPath = path.resolve(__dirname, '..', '.env');
+  const isPortableLegacyEnv = path.resolve(envPath) !== devRepoEnvPath;
+  if (isPortableLegacyEnv && safeStorage.isEncryptionAvailable()) {
+    try {
+      const parsedLegacy = parseSimpleEnv(envPath);
+      if (parsedLegacy.DATABASE_URL) {
+        const migratedConfigPath = path.join(getPortableDataDir(), 'config.enc');
+        writeEncryptedConfig(migratedConfigPath, parsedLegacy);
+        try {
+          fs.unlinkSync(envPath);
+        } catch {
+          // ignore if read-only
+        }
+        const { port } = await startBackendWithRuntimeEnv({
+          cwd: path.dirname(migratedConfigPath),
+          extraEnv: parsedLegacy,
+        });
+        const win = ensureWindow();
+        void win.loadURL(`http://127.0.0.1:${port}`);
+        return;
+      }
+    } catch {
+      // fall back to reading envPath directly if migration fails
+    }
   }
 
   try {
