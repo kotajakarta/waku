@@ -1,6 +1,6 @@
 'use strict';
 
-const { app, BrowserWindow, dialog, ipcMain, safeStorage, shell, utilityProcess } = require('electron');
+const { app, BrowserWindow, dialog, ipcMain, Notification, safeStorage, shell, utilityProcess } = require('electron');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const http = require('node:http');
@@ -25,6 +25,16 @@ let activeVault = null;
 let isQuitting = false;
 let cachedReleaseInfo = null;
 let updateInProgress = false;
+let applyingUpdate = false;
+let readyUpdate = null;
+let updateStatus = {
+  stage: 'idle',
+  percent: 0,
+  downloadedBytes: 0,
+  totalBytes: 0,
+  version: null,
+  error: null,
+};
 
 function findFreePort(preferred) {
   return new Promise((resolve) => {
@@ -470,17 +480,27 @@ ipcMain.handle('waku:check-updates', async () => {
   }
 });
 
-ipcMain.handle('waku:install-update', async () => {
-  if (updateInProgress) {
-    return { ok: false, error: 'Proses update sedang berjalan.' };
-  }
-  updateInProgress = true;
-
-  const emitProgress = (payload) => {
-    if (mainWindow && !mainWindow.isDestroyed()) {
-      mainWindow.webContents.send('waku:update-progress', payload);
-    }
+function emitUpdateStatus(next) {
+  updateStatus = {
+    ...updateStatus,
+    ...next,
   };
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('waku:update-progress', updateStatus);
+  }
+}
+
+ipcMain.handle('waku:get-update-status', () => {
+  return updateStatus;
+});
+
+ipcMain.handle('waku:download-update', async () => {
+  if (applyingUpdate) {
+    return { ok: false, error: 'Aplikasi sedang memulai ulang untuk memasang update.' };
+  }
+  if (updateInProgress) {
+    return { ok: true, inProgress: true };
+  }
 
   try {
     const info = cachedReleaseInfo?.hasUpdate
@@ -489,49 +509,150 @@ ipcMain.handle('waku:install-update', async () => {
     cachedReleaseInfo = info;
 
     if (!info.hasUpdate || !info.downloadUrl) {
-      updateInProgress = false;
       return { ok: false, error: 'Aplikasi sudah menggunakan versi terbaru.' };
     }
 
     if (process.platform !== 'win32') {
-      updateInProgress = false;
       return {
         ok: false,
         error: 'Auto-replace binary hanya tersedia di Windows. Silakan unduh manual dari GitHub Releases.',
       };
     }
 
+    if (
+      readyUpdate &&
+      readyUpdate.version === info.latestVersion &&
+      fs.existsSync(readyUpdate.downloadedExePath)
+    ) {
+      emitUpdateStatus({
+        stage: 'ready',
+        percent: 100,
+        version: readyUpdate.version,
+        error: null,
+      });
+      return { ok: true, alreadyReady: true, version: readyUpdate.version };
+    }
+
     const currentExePath = process.env.PORTABLE_EXECUTABLE_FILE || process.execPath;
     const downloadedExePath = path.join(path.dirname(currentExePath), 'waku.exe.new');
 
-    emitProgress({ stage: 'downloading', percent: 0, downloadedBytes: 0, totalBytes: info.assetSize });
+    updateInProgress = true;
+    readyUpdate = null;
+    emitUpdateStatus({
+      stage: 'downloading',
+      percent: 0,
+      downloadedBytes: 0,
+      totalBytes: info.assetSize || 0,
+      version: info.latestVersion || null,
+      error: null,
+    });
 
-    await downloadAndVerifyRelease(
+    // Jalankan unduhan & verifikasi SHA-256 di background agar IPC tidak memblokir UI
+    void downloadAndVerifyRelease(
       info.downloadUrl,
       downloadedExePath,
       info.expectedSha256,
       `WAKU-Desktop/${app.getVersion()}`,
       ({ percent, downloadedBytes, totalBytes }) => {
-        emitProgress({ stage: 'downloading', percent, downloadedBytes, totalBytes });
+        emitUpdateStatus({
+          stage: 'downloading',
+          percent,
+          downloadedBytes,
+          totalBytes,
+          version: info.latestVersion || null,
+          error: null,
+        });
       }
-    );
+    )
+      .then(({ downloadedBytes }) => {
+        readyUpdate = {
+          version: info.latestVersion || '',
+          currentExePath,
+          downloadedExePath,
+        };
+        updateInProgress = false;
+        emitUpdateStatus({
+          stage: 'ready',
+          percent: 100,
+          downloadedBytes,
+          totalBytes: downloadedBytes,
+          version: info.latestVersion || null,
+          error: null,
+        });
 
+        try {
+          if (Notification.isSupported()) {
+            const notif = new Notification({
+              title: `WAKU v${info.latestVersion || ''} Siap Dipasang`,
+              body: 'Unduhan update selesai diverifikasi. Klik untuk membuka aplikasi dan restart.',
+            });
+            notif.on('click', () => {
+              if (mainWindow && !mainWindow.isDestroyed()) {
+                if (mainWindow.isMinimized()) mainWindow.restore();
+                mainWindow.show();
+                mainWindow.focus();
+              }
+            });
+            notif.show();
+          }
+        } catch {
+          // ignore OS notification failure
+        }
+      })
+      .catch((err) => {
+        updateInProgress = false;
+        readyUpdate = null;
+        const message = err instanceof Error ? err.message : 'Gagal mengunduh update.';
+        emitUpdateStatus({
+          stage: 'error',
+          percent: 0,
+          error: message,
+        });
+      });
+
+    return { ok: true, started: true, version: info.latestVersion || null };
+  } catch (err) {
+    updateInProgress = false;
+    const message = err instanceof Error ? err.message : 'Gagal memulai unduhan update.';
+    emitUpdateStatus({ stage: 'error', percent: 0, error: message });
+    return { ok: false, error: message };
+  }
+});
+
+ipcMain.handle('waku:apply-update', async () => {
+  if (applyingUpdate) {
+    return { ok: false, error: 'Proses restart update sedang berjalan.' };
+  }
+  if (!readyUpdate || !fs.existsSync(readyUpdate.downloadedExePath)) {
+    readyUpdate = null;
+    emitUpdateStatus({ stage: 'idle', percent: 0, error: null });
+    return { ok: false, error: 'File update belum tersedia. Silakan unduh ulang terlebih dahulu.' };
+  }
+  if (process.platform !== 'win32') {
+    return {
+      ok: false,
+      error: 'Auto-replace binary hanya tersedia di Windows.',
+    };
+  }
+
+  applyingUpdate = true;
+  try {
+    const { currentExePath, downloadedExePath, version } = readyUpdate;
     // Pastikan seluruh data SQLite Vault tersimpan & terenkripsi sebelum waku.exe diganti
-    emitProgress({ stage: 'syncing_vault', percent: 100 });
+    emitUpdateStatus({ stage: 'syncing_vault', percent: 100, version: version || null, error: null });
     await lockAndCloseActiveVault();
 
-    emitProgress({ stage: 'restarting', percent: 100 });
+    emitUpdateStatus({ stage: 'restarting', percent: 100, version: version || null, error: null });
     scheduleWindowsPortableReplace({ currentExePath, downloadedExePath });
 
     isQuitting = true;
     setTimeout(() => app.exit(0), 250);
     return { ok: true };
   } catch (err) {
-    updateInProgress = false;
-    return {
-      ok: false,
-      error: err instanceof Error ? err.message : 'Gagal memasang update.',
-    };
+    applyingUpdate = false;
+    const message = err instanceof Error ? err.message : 'Gagal memasang update.';
+    emitUpdateStatus({ stage: 'error', percent: 0, error: message });
+    return { ok: false, error: message };
   }
 });
 

@@ -8,6 +8,7 @@ import {
   ExternalLink,
   Loader2,
   AlertCircle,
+  RotateCcw,
 } from 'lucide-react';
 
 export interface DesktopUpdateInfo {
@@ -24,16 +25,27 @@ export interface DesktopUpdateInfo {
 }
 
 export interface DesktopUpdateProgress {
-  stage: 'downloading' | 'syncing_vault' | 'restarting';
+  stage: 'idle' | 'downloading' | 'ready' | 'syncing_vault' | 'restarting' | 'error';
   percent: number;
   downloadedBytes?: number;
   totalBytes?: number;
+  version?: string | null;
+  error?: string | null;
 }
 
 export interface WakuDesktopBridge {
   getVersion: () => Promise<{ version: string; isPortable: boolean; platform: string }>;
   checkForUpdates: () => Promise<DesktopUpdateInfo>;
-  installUpdate: () => Promise<{ ok: boolean; error?: string }>;
+  getUpdateStatus: () => Promise<DesktopUpdateProgress>;
+  downloadUpdate: () => Promise<{
+    ok: boolean;
+    started?: boolean;
+    inProgress?: boolean;
+    alreadyReady?: boolean;
+    version?: string | null;
+    error?: string;
+  }>;
+  applyUpdate: () => Promise<{ ok: boolean; error?: string }>;
   onUpdateProgress: (cb: (payload: DesktopUpdateProgress) => void) => () => void;
 }
 
@@ -45,7 +57,10 @@ declare global {
 
 interface UpdateModalProps {
   initialInfo: DesktopUpdateInfo | null;
+  progress: DesktopUpdateProgress | null;
   onUpdateInfo: (info: DesktopUpdateInfo) => void;
+  onStartDownload: () => Promise<{ ok: boolean; error?: string }>;
+  onApplyUpdate: () => Promise<{ ok: boolean; error?: string }>;
   onClose: () => void;
 }
 
@@ -54,23 +69,28 @@ function formatMb(bytes = 0): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-export function UpdateModal({ initialInfo, onUpdateInfo, onClose }: UpdateModalProps) {
+export function UpdateModal({
+  initialInfo,
+  progress,
+  onUpdateInfo,
+  onStartDownload,
+  onApplyUpdate,
+  onClose,
+}: UpdateModalProps) {
   const [info, setInfo] = useState<DesktopUpdateInfo | null>(initialInfo);
   const [checking, setChecking] = useState(false);
-  const [installing, setInstalling] = useState(false);
-  const [progress, setProgress] = useState<DesktopUpdateProgress | null>(null);
+  const [startingDownload, setStartingDownload] = useState(false);
   const [error, setError] = useState('');
 
+  const isDownloading = progress?.stage === 'downloading';
+  const isReady = progress?.stage === 'ready';
+  const isApplying = progress?.stage === 'syncing_vault' || progress?.stage === 'restarting';
+  const displayError = error || (progress?.stage === 'error' ? progress.error || '' : '');
+
   useEffect(() => {
-    const bridge = window.wakuApp;
-    if (!bridge) return;
-    const unsub = bridge.onUpdateProgress((p) => {
-      setProgress(p);
-    });
     if (!initialInfo) {
       void handleCheck();
     }
-    return unsub;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -92,22 +112,33 @@ export function UpdateModal({ initialInfo, onUpdateInfo, onClose }: UpdateModalP
     }
   }
 
-  async function handleInstall(): Promise<void> {
-    if (!window.wakuApp) return;
-    setInstalling(true);
+  async function handleDownload(): Promise<void> {
+    setStartingDownload(true);
     setError('');
-    setProgress({ stage: 'downloading', percent: 0 });
     try {
-      const res = await window.wakuApp.installUpdate();
+      const res = await onStartDownload();
+      if (!res.ok) {
+        setError(res.error || 'Gagal memulai unduhan update.');
+      } else {
+        // Tutup modal agar user bisa langsung melanjutkan aktivitas saat download berjalan di background
+        onClose();
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Gagal memulai unduhan update.');
+    } finally {
+      setStartingDownload(false);
+    }
+  }
+
+  async function handleApply(): Promise<void> {
+    setError('');
+    try {
+      const res = await onApplyUpdate();
       if (!res.ok) {
         setError(res.error || 'Gagal memasang update.');
-        setInstalling(false);
-        setProgress(null);
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Gagal memasang update.');
-      setInstalling(false);
-      setProgress(null);
     }
   }
 
@@ -134,7 +165,7 @@ export function UpdateModal({ initialInfo, onUpdateInfo, onClose }: UpdateModalP
           </div>
           <button
             type="button"
-            disabled={installing}
+            disabled={isApplying}
             onClick={onClose}
             className="p-1.5 rounded-md text-[var(--text-muted)] hover:bg-[var(--bg-hover)] disabled:opacity-40 cursor-pointer"
           >
@@ -143,10 +174,10 @@ export function UpdateModal({ initialInfo, onUpdateInfo, onClose }: UpdateModalP
         </div>
 
         <div className="p-5 space-y-4">
-          {error && (
+          {displayError && (
             <div className="rounded-md bg-rose-500/10 border border-rose-500/25 px-3 py-2.5 text-xs text-rose-600 dark:text-rose-400 flex items-start gap-2">
               <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
-              <span>{error}</span>
+              <span>{displayError}</span>
             </div>
           )}
 
@@ -156,16 +187,16 @@ export function UpdateModal({ initialInfo, onUpdateInfo, onClose }: UpdateModalP
                 Versi Terpasang
               </div>
               <div className="text-base font-semibold mt-0.5">
-                v{info?.currentVersion || '1.2.0'}
+                v{info?.currentVersion || '1.3.3'}
               </div>
             </div>
-            {info?.latestVersion && (
+            {(info?.latestVersion || progress?.version) && (
               <div className="text-right">
                 <div className="text-[11px] uppercase tracking-wider text-[var(--text-muted)] font-semibold">
                   Versi Terbaru
                 </div>
                 <div className="text-base font-semibold mt-0.5 text-[var(--primary)]">
-                  v{info.latestVersion}
+                  v{info?.latestVersion || progress?.version}
                 </div>
               </div>
             )}
@@ -176,21 +207,34 @@ export function UpdateModal({ initialInfo, onUpdateInfo, onClose }: UpdateModalP
               <Loader2 className="h-4 w-4 animate-spin" />
               <span>Memeriksa rilis terbaru di GitHub...</span>
             </div>
-          ) : info?.hasUpdate ? (
+          ) : info?.hasUpdate || isDownloading || isReady || isApplying ? (
             <div className="space-y-3">
-              <div className="rounded-lg border border-blue-500/25 bg-blue-500/5 p-3 text-xs space-y-1.5">
-                <div className="font-semibold text-blue-700 dark:text-blue-300 flex items-center gap-1.5">
-                  <ShieldCheck className="h-4 w-4" />
-                  Data &amp; Vault Tetap Aman &amp; Sinkron
+              {isReady ? (
+                <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 p-3 text-xs space-y-1">
+                  <div className="font-semibold text-emerald-700 dark:text-emerald-400 flex items-center gap-1.5">
+                    <CheckCircle2 className="h-4 w-4" />
+                    Unduhan v{progress?.version || info?.latestVersion} Selesai &amp; Terverifikasi
+                  </div>
+                  <p className="text-[var(--text-secondary)] leading-relaxed">
+                    File update sudah siap dipasang. Klik <strong>Restart untuk Update</strong> kapan
+                    saja untuk menyimpan database dengan aman dan membuka versi baru.
+                  </p>
                 </div>
-                <p className="text-[var(--text-secondary)] leading-relaxed">
-                  Proses update hanya mengganti file <code>waku.exe</code> setelah database terenkripsi
-                  (<code>data/waku.db.enc</code>) disimpan dengan aman. Seluruh akun, kontak, label,
-                  dan konfigurasi server tetap utuh.
-                </p>
-              </div>
+              ) : (
+                <div className="rounded-lg border border-blue-500/25 bg-blue-500/5 p-3 text-xs space-y-1.5">
+                  <div className="font-semibold text-blue-700 dark:text-blue-300 flex items-center gap-1.5">
+                    <ShieldCheck className="h-4 w-4" />
+                    Unduh di Background — Data &amp; Vault Tetap Aman
+                  </div>
+                  <p className="text-[var(--text-secondary)] leading-relaxed">
+                    Unduhan berjalan di latar belakang sehingga aplikasi tetap dapat digunakan
+                    normal. Setelah selesai, notifikasi akan muncul untuk restart dan mengganti{' '}
+                    <code>waku.exe</code> secara aman.
+                  </p>
+                </div>
+              )}
 
-              {info.releaseNotes && (
+              {info?.releaseNotes && (
                 <div>
                   <div className="text-xs font-semibold text-[var(--text-secondary)] mb-1.5">
                     Catatan Rilis ({info.tagName || `v${info.latestVersion}`})
@@ -201,7 +245,7 @@ export function UpdateModal({ initialInfo, onUpdateInfo, onClose }: UpdateModalP
                 </div>
               )}
 
-              {installing && progress && (
+              {(isDownloading || isApplying) && progress && (
                 <div className="space-y-1.5">
                   <div className="flex items-center justify-between text-xs text-[var(--text-secondary)]">
                     <span>{stageLabel}</span>
@@ -213,6 +257,12 @@ export function UpdateModal({ initialInfo, onUpdateInfo, onClose }: UpdateModalP
                       style={{ width: `${progress.percent}%` }}
                     />
                   </div>
+                  {isDownloading && (
+                    <p className="text-[11px] text-[var(--text-muted)]">
+                      Anda dapat menutup jendela ini dan tetap menggunakan aplikasi saat unduhan
+                      berjalan.
+                    </p>
+                  )}
                 </div>
               )}
             </div>
@@ -235,7 +285,7 @@ export function UpdateModal({ initialInfo, onUpdateInfo, onClose }: UpdateModalP
           <div className="flex items-center gap-2">
             <button
               type="button"
-              disabled={checking || installing}
+              disabled={checking || isDownloading || isApplying}
               onClick={() => void handleCheck()}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-[var(--border-default)] text-xs font-medium hover:bg-[var(--bg-hover)] disabled:opacity-50 cursor-pointer"
             >
@@ -255,21 +305,48 @@ export function UpdateModal({ initialInfo, onUpdateInfo, onClose }: UpdateModalP
             )}
           </div>
 
-          {info?.hasUpdate && (
+          {isReady ? (
             <button
               type="button"
-              disabled={installing}
-              onClick={() => void handleInstall()}
+              disabled={isApplying}
+              onClick={() => void handleApply()}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-md bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold disabled:opacity-60 cursor-pointer"
+            >
+              <RotateCcw className="h-3.5 w-3.5" />
+              <span>Restart untuk Update</span>
+            </button>
+          ) : isDownloading ? (
+            <button
+              type="button"
+              onClick={onClose}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-md bg-[var(--primary)] hover:bg-[var(--primary-hover)] text-[var(--primary-fg)] text-xs font-semibold cursor-pointer"
+            >
+              <span>Lanjutkan di Background</span>
+            </button>
+          ) : isApplying ? (
+            <button
+              type="button"
+              disabled
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-md bg-[var(--primary)] text-[var(--primary-fg)] text-xs font-semibold opacity-60"
+            >
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              <span>Memasang Update...</span>
+            </button>
+          ) : info?.hasUpdate ? (
+            <button
+              type="button"
+              disabled={startingDownload}
+              onClick={() => void handleDownload()}
               className="inline-flex items-center gap-1.5 px-4 py-2 rounded-md bg-[var(--primary)] hover:bg-[var(--primary-hover)] text-[var(--primary-fg)] text-xs font-semibold disabled:opacity-60 cursor-pointer"
             >
-              {installing ? (
+              {startingDownload ? (
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />
               ) : (
                 <Download className="h-3.5 w-3.5" />
               )}
-              <span>{installing ? 'Memasang Update...' : 'Unduh & Pasang Update'}</span>
+              <span>{startingDownload ? 'Memulai Unduhan...' : 'Unduh Update'}</span>
             </button>
-          )}
+          ) : null}
         </div>
       </div>
     </div>

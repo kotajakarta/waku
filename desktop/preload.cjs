@@ -17,7 +17,9 @@ if (window.location.hostname === '127.0.0.1' || window.location.hostname === 'lo
   contextBridge.exposeInMainWorld('wakuApp', {
     getVersion: () => ipcRenderer.invoke('waku:get-version'),
     checkForUpdates: () => ipcRenderer.invoke('waku:check-updates'),
-    installUpdate: () => ipcRenderer.invoke('waku:install-update'),
+    getUpdateStatus: () => ipcRenderer.invoke('waku:get-update-status'),
+    downloadUpdate: () => ipcRenderer.invoke('waku:download-update'),
+    applyUpdate: () => ipcRenderer.invoke('waku:apply-update'),
     onUpdateProgress: (callback) => {
       const listener = (_event, payload) => callback(payload);
       ipcRenderer.on('waku:update-progress', listener);

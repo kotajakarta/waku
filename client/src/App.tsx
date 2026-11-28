@@ -22,6 +22,10 @@ import {
   ArrowUpCircle,
   Bell,
   BellOff,
+  CheckCircle2,
+  RotateCcw,
+  X,
+  AlertCircle,
 } from 'lucide-react';
 import { api, formatJidLabel, getStoredToken, setStoredToken } from './lib/api';
 import {
@@ -52,7 +56,11 @@ import { ContactsCrmModal } from './components/ContactsCrmModal';
 import { TemplatesModal } from './components/TemplatesModal';
 import { BroadcastModal } from './components/BroadcastModal';
 import { AiCliModal } from './components/AiCliModal';
-import { UpdateModal, type DesktopUpdateInfo } from './components/UpdateModal';
+import {
+  UpdateModal,
+  type DesktopUpdateInfo,
+  type DesktopUpdateProgress,
+} from './components/UpdateModal';
 
 export function App() {
   const [user, setUser] = useState<UserProfile | null>(null);
@@ -86,6 +94,8 @@ export function App() {
   const [showAiModal, setShowAiModal] = useState(false);
   const [showUpdateModal, setShowUpdateModal] = useState(false);
   const [updateInfo, setUpdateInfo] = useState<DesktopUpdateInfo | null>(null);
+  const [updateProgress, setUpdateProgress] = useState<DesktopUpdateProgress | null>(null);
+  const [updateToastDismissed, setUpdateToastDismissed] = useState(false);
   const [externalDraft, setExternalDraft] = useState('');
   const isDesktopApp = Boolean(typeof window !== 'undefined' && window.wakuApp);
 
@@ -128,17 +138,60 @@ export function App() {
   }, [loadSession]);
 
   useEffect(() => {
-    if (!user || !window.wakuApp) return;
+    const bridge = window.wakuApp;
+    if (!user || !bridge) return;
+
+    let unsub: (() => void) | undefined;
+    if (typeof bridge.onUpdateProgress === 'function') {
+      unsub = bridge.onUpdateProgress((p) => {
+        setUpdateProgress(p);
+        if (p.stage === 'ready' || p.stage === 'error') {
+          setUpdateToastDismissed(false);
+        }
+      });
+    }
+
+    if (typeof bridge.getUpdateStatus === 'function') {
+      void bridge
+        .getUpdateStatus()
+        .then((status) => {
+          if (status && status.stage !== 'idle') {
+            setUpdateProgress(status);
+          }
+        })
+        .catch(() => undefined);
+    }
+
     const timer = window.setTimeout(() => {
-      void window.wakuApp
-        ?.checkForUpdates()
+      void bridge
+        .checkForUpdates()
         .then((res) => {
           if (res?.ok) setUpdateInfo(res);
         })
         .catch(() => undefined);
     }, 6000);
-    return () => window.clearTimeout(timer);
+
+    return () => {
+      window.clearTimeout(timer);
+      if (unsub) unsub();
+    };
   }, [user]);
+
+  const handleStartUpdateDownload = useCallback(async (): Promise<{
+    ok: boolean;
+    error?: string;
+  }> => {
+    const bridge = window.wakuApp;
+    if (!bridge) return { ok: false, error: 'Desktop updater tidak tersedia.' };
+    setUpdateToastDismissed(false);
+    return bridge.downloadUpdate();
+  }, []);
+
+  const handleApplyUpdate = useCallback(async (): Promise<{ ok: boolean; error?: string }> => {
+    const bridge = window.wakuApp;
+    if (!bridge) return { ok: false, error: 'Desktop updater tidak tersedia.' };
+    return bridge.applyUpdate();
+  }, []);
 
   const fetchChatsAndStatus = useCallback(
     async (silent = false): Promise<void> => {
@@ -741,20 +794,39 @@ export function App() {
                   onClick={() => setShowUpdateModal(true)}
                   title="Update Aplikasi"
                   className={`w-full flex items-center justify-between px-2.5 py-2 rounded-md text-xs font-medium transition cursor-pointer ${
-                    updateInfo?.hasUpdate
-                      ? 'bg-orange-500/10 text-[var(--primary)] hover:bg-orange-500/15'
-                      : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
+                    updateProgress?.stage === 'ready'
+                      ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 hover:bg-emerald-500/20'
+                      : updateInfo?.hasUpdate || updateProgress?.stage === 'downloading'
+                        ? 'bg-orange-500/10 text-[var(--primary)] hover:bg-orange-500/15'
+                        : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
                   } ${navCollapsed ? 'justify-center' : ''}`}
                 >
                   <span className="flex items-center gap-2.5">
-                    <ArrowUpCircle className="h-4 w-4 shrink-0" />
+                    {updateProgress?.stage === 'downloading' ? (
+                      <Loader2 className="h-4 w-4 shrink-0 animate-spin" />
+                    ) : (
+                      <ArrowUpCircle className="h-4 w-4 shrink-0" />
+                    )}
                     {!navCollapsed && <span>Update Aplikasi</span>}
                   </span>
-                  {!navCollapsed && updateInfo?.hasUpdate && (
-                    <span className="px-1.5 py-0.5 rounded-full bg-[var(--primary)] text-white text-[10px] font-semibold">
-                      Baru
+                  {!navCollapsed && updateProgress?.stage === 'downloading' && (
+                    <span className="px-1.5 py-0.5 rounded-full bg-[var(--primary)] text-white text-[10px] font-semibold tabular-nums">
+                      {updateProgress.percent}%
                     </span>
                   )}
+                  {!navCollapsed && updateProgress?.stage === 'ready' && (
+                    <span className="px-1.5 py-0.5 rounded-full bg-emerald-600 text-white text-[10px] font-semibold">
+                      Siap
+                    </span>
+                  )}
+                  {!navCollapsed &&
+                    updateProgress?.stage !== 'downloading' &&
+                    updateProgress?.stage !== 'ready' &&
+                    updateInfo?.hasUpdate && (
+                      <span className="px-1.5 py-0.5 rounded-full bg-[var(--primary)] text-white text-[10px] font-semibold">
+                        Baru
+                      </span>
+                    )}
                 </button>
               )}
             </div>
@@ -925,10 +997,136 @@ export function App() {
       {showUpdateModal && isDesktopApp && (
         <UpdateModal
           initialInfo={updateInfo}
+          progress={updateProgress}
           onUpdateInfo={(info) => setUpdateInfo(info)}
+          onStartDownload={handleStartUpdateDownload}
+          onApplyUpdate={handleApplyUpdate}
           onClose={() => setShowUpdateModal(false)}
         />
       )}
+
+      {/* Non-blocking Background Update Indicator & Ready-to-Restart Notification */}
+      {isDesktopApp && updateProgress?.stage === 'downloading' && !showUpdateModal && (
+        <button
+          type="button"
+          onClick={() => setShowUpdateModal(true)}
+          className="fixed bottom-4 right-4 z-40 w-72 rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface)] shadow-lg p-3 text-left hover:border-[var(--primary)] transition cursor-pointer"
+        >
+          <div className="flex items-center justify-between gap-2 text-xs font-medium">
+            <span className="flex items-center gap-1.5 text-[var(--text-primary)]">
+              <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--primary)] shrink-0" />
+              <span>
+                Mengunduh v{updateProgress.version || updateInfo?.latestVersion || 'baru'}...
+              </span>
+            </span>
+            <span className="font-semibold tabular-nums text-[var(--primary)]">
+              {updateProgress.percent}%
+            </span>
+          </div>
+          <div className="mt-2 h-1.5 rounded-full bg-[var(--bg-hover)] overflow-hidden">
+            <div
+              className="h-full bg-[var(--primary)] transition-all duration-200"
+              style={{ width: `${updateProgress.percent}%` }}
+            />
+          </div>
+        </button>
+      )}
+
+      {isDesktopApp &&
+        updateProgress?.stage === 'ready' &&
+        !updateToastDismissed &&
+        !showUpdateModal && (
+          <div className="fixed bottom-4 right-4 z-40 w-80 rounded-xl border border-emerald-500/35 bg-[var(--bg-surface)] shadow-xl p-3.5 space-y-2.5">
+            <div className="flex items-start justify-between gap-2">
+              <div className="flex items-start gap-2">
+                <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0 mt-0.5" />
+                <div>
+                  <div className="text-xs font-semibold text-[var(--text-primary)]">
+                    Update v{updateProgress.version || updateInfo?.latestVersion} Selesai Diunduh
+                  </div>
+                  <p className="text-[11px] text-[var(--text-muted)] mt-0.5 leading-relaxed">
+                    File terverifikasi SHA-256. Restart aplikasi sekarang untuk memasang update.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setUpdateToastDismissed(true)}
+                className="p-1 rounded text-[var(--text-muted)] hover:bg-[var(--bg-hover)] cursor-pointer"
+                title="Tutup notifikasi"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+            <div className="flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setUpdateToastDismissed(true)}
+                className="px-2.5 py-1.5 rounded-md border border-[var(--border-default)] text-xs font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] cursor-pointer"
+              >
+                Nanti
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleApplyUpdate()}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold cursor-pointer"
+              >
+                <RotateCcw className="h-3.5 w-3.5" />
+                <span>Restart untuk Update</span>
+              </button>
+            </div>
+          </div>
+        )}
+
+      {isDesktopApp &&
+        updateProgress?.stage === 'error' &&
+        !updateToastDismissed &&
+        !showUpdateModal && (
+          <div className="fixed bottom-4 right-4 z-40 w-80 rounded-xl border border-rose-500/35 bg-[var(--bg-surface)] shadow-xl p-3.5 space-y-2">
+            <div className="flex items-start justify-between gap-2">
+              <div className="flex items-start gap-2">
+                <AlertCircle className="h-4 w-4 text-rose-500 shrink-0 mt-0.5" />
+                <div>
+                  <div className="text-xs font-semibold text-rose-600 dark:text-rose-400">
+                    Unduhan Update Gagal
+                  </div>
+                  <p className="text-[11px] text-[var(--text-muted)] mt-0.5">
+                    {updateProgress.error || 'Terjadi kesalahan saat mengunduh update.'}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setUpdateToastDismissed(true)}
+                className="p-1 rounded text-[var(--text-muted)] hover:bg-[var(--bg-hover)] cursor-pointer"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+            <div className="flex justify-end">
+              <button
+                type="button"
+                onClick={() => setShowUpdateModal(true)}
+                className="px-2.5 py-1 rounded-md bg-[var(--primary)] text-[var(--primary-fg)] text-xs font-medium cursor-pointer"
+              >
+                Buka Detail Update
+              </button>
+            </div>
+          </div>
+        )}
+
+      {isDesktopApp &&
+        (updateProgress?.stage === 'syncing_vault' || updateProgress?.stage === 'restarting') &&
+        !showUpdateModal && (
+          <div className="fixed bottom-4 right-4 z-50 w-80 rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface)] shadow-xl p-3.5 flex items-center gap-2.5 text-xs">
+            <Loader2 className="h-4 w-4 animate-spin text-[var(--primary)] shrink-0" />
+            <span>
+              {updateProgress.stage === 'syncing_vault'
+                ? 'Menyimpan & mengenkripsi database sebelum restart...'
+                : 'Memasang versi baru & membuka ulang WAKU...'}
+            </span>
+          </div>
+        )}
     </div>
   );
 }
