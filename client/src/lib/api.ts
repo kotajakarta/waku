@@ -1,0 +1,778 @@
+import type {
+  AdminUserRecord,
+  AiCliConfigRecord,
+  AiCliPresetRecord,
+  BroadcastBlacklistRecord,
+  BroadcastCampaignRecord,
+  ChatItem,
+  ChatTemplateRecord,
+  ContactItem,
+  ContactLabelItem,
+  CrmContactRecord,
+  DeviceRecord,
+  DeviceStatus,
+  GowaServerRecord,
+  MessageItem,
+  SenderAgentMap,
+  UserProfile,
+} from '../types/wa';
+
+const TOKEN_KEY = 'wa_gowa_token';
+
+export function getStoredToken(): string | null {
+  return localStorage.getItem(TOKEN_KEY);
+}
+
+export function setStoredToken(token: string | null): void {
+  if (token) {
+    localStorage.setItem(TOKEN_KEY, token);
+  } else {
+    localStorage.removeItem(TOKEN_KEY);
+  }
+}
+
+async function apiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const token = getStoredToken();
+  const headers = new Headers(init.headers);
+  if (token) {
+    headers.set('Authorization', `Bearer ${token}`);
+  }
+  if (!(init.body instanceof FormData) && !headers.has('Content-Type') && init.body) {
+    headers.set('Content-Type', 'application/json');
+  }
+
+  const res = await fetch(path, {
+    ...init,
+    headers,
+    credentials: 'include',
+  });
+
+  const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+  if (!res.ok) {
+    const message = typeof data.error === 'string' ? data.error : `Request failed (${res.status})`;
+    throw new Error(message);
+  }
+  return data as T;
+}
+
+export function buildMediaProxyUrl(
+  deviceId: string,
+  rawUrl: string,
+  options: { filename?: string; download?: boolean } = {}
+): string {
+  const token = getStoredToken() ?? '';
+  const qs = new URLSearchParams({ url: rawUrl, token });
+  if (options.filename) qs.set('filename', options.filename);
+  if (options.download) qs.set('download', '1');
+  return `/api/wa/${encodeURIComponent(deviceId)}/media?${qs.toString()}`;
+}
+
+export function buildMessageMediaUrl(
+  deviceId: string,
+  messageId: string,
+  chatJid: string,
+  options: { filename?: string; download?: boolean } = {}
+): string {
+  const token = getStoredToken() ?? '';
+  const qs = new URLSearchParams({ phone: chatJid, token });
+  if (options.filename) qs.set('filename', options.filename);
+  if (options.download) qs.set('download', '1');
+  return `/api/wa/${encodeURIComponent(deviceId)}/messages/${encodeURIComponent(messageId)}/media?${qs.toString()}`;
+}
+
+export const api = {
+  async getSetupStatus(): Promise<{ needsSetup: boolean }> {
+    return apiFetch('/api/auth/setup-status');
+  },
+
+  async initialSetup(payload: {
+    name: string;
+    username: string;
+    email?: string;
+    password: string;
+    gowa?: {
+      name?: string;
+      baseUrl: string;
+      username?: string;
+      password?: string;
+      deviceId?: string;
+    };
+  }): Promise<{ token: string; user: UserProfile }> {
+    return apiFetch('/api/auth/setup', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  async login(identifier: string, password: string): Promise<{ token: string; user: UserProfile }> {
+    return apiFetch('/api/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ identifier, password }),
+    });
+  },
+
+  async me(): Promise<{ user: UserProfile }> {
+    return apiFetch('/api/auth/me');
+  },
+
+  async logout(): Promise<{ ok: boolean }> {
+    return apiFetch('/api/auth/logout', { method: 'POST' });
+  },
+
+  async changePassword(currentPassword: string, newPassword: string): Promise<{ ok: boolean }> {
+    return apiFetch('/api/auth/password', {
+      method: 'PATCH',
+      body: JSON.stringify({ currentPassword, newPassword }),
+    });
+  },
+
+  async updateProfile(payload: {
+    name: string;
+    username: string;
+    email: string;
+  }): Promise<{ token: string; user: UserProfile }> {
+    return apiFetch('/api/auth/profile', {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  // Admin
+  async listUsers(): Promise<{ users: AdminUserRecord[] }> {
+    return apiFetch('/api/admin/users');
+  },
+
+  async createUser(payload: {
+    username: string;
+    email: string;
+    name: string;
+    password: string;
+    role: 'ADMIN' | 'USER';
+  }): Promise<{ user: AdminUserRecord }> {
+    return apiFetch('/api/admin/users', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  async updateUser(
+    id: string,
+    payload: {
+      name?: string;
+      email?: string;
+      role?: 'ADMIN' | 'USER';
+      isActive?: boolean;
+      password?: string;
+    }
+  ): Promise<{ user: AdminUserRecord }> {
+    return apiFetch(`/api/admin/users/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  async deleteUser(id: string): Promise<{ ok: boolean }> {
+    return apiFetch(`/api/admin/users/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+  },
+
+  async assignUserDevices(
+    userId: string,
+    devices: Array<{ deviceId: string; canSend: boolean }>
+  ): Promise<{ user: AdminUserRecord }> {
+    return apiFetch(`/api/admin/users/${encodeURIComponent(userId)}/devices`, {
+      method: 'PUT',
+      body: JSON.stringify({ devices }),
+    });
+  },
+
+  async listDevices(): Promise<{ devices: DeviceRecord[] }> {
+    return apiFetch('/api/admin/devices');
+  },
+
+  async createDevice(gowaDeviceId: string, label: string): Promise<{ device: DeviceRecord }> {
+    return apiFetch('/api/admin/devices', {
+      method: 'POST',
+      body: JSON.stringify({ gowaDeviceId, label }),
+    });
+  },
+
+  async deleteDevice(id: string): Promise<{ ok: boolean }> {
+    return apiFetch(`/api/admin/devices/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+  },
+
+  // GOWA Servers (AES-256-GCM encrypted in backend)
+  async listGowaServers(): Promise<{ servers: GowaServerRecord[] }> {
+    return apiFetch('/api/admin/servers');
+  },
+
+  async createGowaServer(payload: {
+    name: string;
+    baseUrl: string;
+    username: string;
+    password: string;
+    isActive: boolean;
+  }): Promise<{ server: GowaServerRecord }> {
+    return apiFetch('/api/admin/servers', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  async updateGowaServer(
+    id: string,
+    payload: {
+      name?: string;
+      baseUrl?: string;
+      username?: string;
+      password?: string;
+      isActive?: boolean;
+    }
+  ): Promise<{ server: GowaServerRecord }> {
+    return apiFetch(`/api/admin/servers/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  async activateGowaServer(id: string): Promise<{ server: GowaServerRecord }> {
+    return apiFetch(`/api/admin/servers/${encodeURIComponent(id)}/activate`, {
+      method: 'POST',
+    });
+  },
+
+  async testGowaServer(
+    id: string
+  ): Promise<{ ok: boolean; deviceCount?: number; message?: string }> {
+    return apiFetch(`/api/admin/servers/${encodeURIComponent(id)}/test`, {
+      method: 'POST',
+    });
+  },
+
+  async deleteGowaServer(id: string): Promise<{ ok: boolean }> {
+    return apiFetch(`/api/admin/servers/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+  },
+
+  // GOWA WhatsApp operations
+  async getDeviceStatus(deviceId: string): Promise<{ results: DeviceStatus }> {
+    return apiFetch(`/api/wa/${encodeURIComponent(deviceId)}/status`);
+  },
+
+  async getLoginQr(
+    deviceId: string
+  ): Promise<{ results: { qr_link?: string; qr_duration?: number; message?: string } }> {
+    return apiFetch(`/api/wa/${encodeURIComponent(deviceId)}/login/qr`);
+  },
+
+  async logoutDevice(deviceId: string): Promise<{ results: unknown }> {
+    return apiFetch(`/api/wa/${encodeURIComponent(deviceId)}/logout`, { method: 'POST' });
+  },
+
+  async reconnectDevice(deviceId: string): Promise<{ results: unknown }> {
+    return apiFetch(`/api/wa/${encodeURIComponent(deviceId)}/reconnect`, { method: 'POST' });
+  },
+
+  async getChats(
+    deviceId: string,
+    params: { limit?: number; offset?: number; search?: string; archived?: boolean } = {}
+  ): Promise<{
+    results: { data: ChatItem[]; pagination: { limit: number; offset: number; total: number } };
+  }> {
+    const qs = new URLSearchParams();
+    qs.set('limit', String(params.limit ?? 60));
+    qs.set('offset', String(params.offset ?? 0));
+    if (params.search) qs.set('search', params.search);
+    if (params.archived !== undefined) qs.set('archived', String(params.archived));
+    return apiFetch(`/api/wa/${encodeURIComponent(deviceId)}/chats?${qs.toString()}`);
+  },
+
+  async getMessages(
+    deviceId: string,
+    chatJid: string,
+    params: { limit?: number; offset?: number; search?: string } = {}
+  ): Promise<{
+    results: { data: MessageItem[]; pagination: { limit: number; offset: number; total: number } };
+    senderMap: SenderAgentMap;
+  }> {
+    const qs = new URLSearchParams();
+    qs.set('limit', String(params.limit ?? 60));
+    qs.set('offset', String(params.offset ?? 0));
+    if (params.search) qs.set('search', params.search);
+    return apiFetch(
+      `/api/wa/${encodeURIComponent(deviceId)}/chats/${encodeURIComponent(chatJid)}/messages?${qs.toString()}`
+    );
+  },
+
+  async sendMessage(
+    deviceId: string,
+    payload: { phone: string; message: string; reply_message_id?: string }
+  ): Promise<{ results: unknown }> {
+    return apiFetch(`/api/wa/${encodeURIComponent(deviceId)}/send/message`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  async sendImage(
+    deviceId: string,
+    phone: string,
+    file: File,
+    caption?: string
+  ): Promise<{ results: unknown }> {
+    const form = new FormData();
+    form.append('phone', phone);
+    if (caption) form.append('caption', caption);
+    form.append('image', file);
+    return apiFetch(`/api/wa/${encodeURIComponent(deviceId)}/send/image`, {
+      method: 'POST',
+      body: form,
+    });
+  },
+
+  async sendFile(
+    deviceId: string,
+    phone: string,
+    file: File,
+    caption?: string
+  ): Promise<{ results: unknown }> {
+    const form = new FormData();
+    form.append('phone', phone);
+    if (caption) form.append('caption', caption);
+    form.append('file', file);
+    return apiFetch(`/api/wa/${encodeURIComponent(deviceId)}/send/file`, {
+      method: 'POST',
+      body: form,
+    });
+  },
+
+  async reactMessage(
+    deviceId: string,
+    messageId: string,
+    phone: string,
+    emoji: string
+  ): Promise<{ results: unknown }> {
+    return apiFetch(
+      `/api/wa/${encodeURIComponent(deviceId)}/messages/${encodeURIComponent(messageId)}/react`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ phone, emoji }),
+      }
+    );
+  },
+
+  async revokeMessage(
+    deviceId: string,
+    messageId: string,
+    phone: string
+  ): Promise<{ results: unknown }> {
+    return apiFetch(
+      `/api/wa/${encodeURIComponent(deviceId)}/messages/${encodeURIComponent(messageId)}/revoke`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ phone }),
+      }
+    );
+  },
+
+  async getContacts(deviceId: string): Promise<{ results: { data: ContactItem[] } }> {
+    return apiFetch(`/api/wa/${encodeURIComponent(deviceId)}/contacts`);
+  },
+
+  async saveContact(
+    deviceId: string,
+    payload: { jid: string; name: string; notes?: string | null }
+  ): Promise<{ contact: { id: string; jid: string; name: string; notes: string | null } }> {
+    return apiFetch(`/api/wa/${encodeURIComponent(deviceId)}/contacts`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  async deleteSavedContact(deviceId: string, jid: string): Promise<{ ok: boolean }> {
+    return apiFetch(
+      `/api/wa/${encodeURIComponent(deviceId)}/contacts/${encodeURIComponent(jid)}`,
+      { method: 'DELETE' }
+    );
+  },
+
+  async getAvatar(deviceId: string, phone: string): Promise<{ results: { url?: string } }> {
+    return apiFetch(
+      `/api/wa/${encodeURIComponent(deviceId)}/avatar?phone=${encodeURIComponent(phone)}`
+    );
+  },
+
+  async updateChatPreferences(
+    deviceId: string,
+    chatJid: string,
+    payload: { isPinned?: boolean; isArchived?: boolean; markedUnread?: boolean; markRead?: boolean }
+  ): Promise<{
+    preference: {
+      isPinned: boolean;
+      pinnedAt: string | null;
+      isArchived: boolean;
+      markedUnread: boolean;
+    };
+  }> {
+    return apiFetch(
+      `/api/wa/${encodeURIComponent(deviceId)}/chats/${encodeURIComponent(chatJid)}/preferences`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(payload),
+      }
+    );
+  },
+
+  // CRM Labels & Contacts
+  async listLabels(deviceId: string): Promise<{ labels: ContactLabelItem[] }> {
+    return apiFetch(`/api/wa/${encodeURIComponent(deviceId)}/labels`);
+  },
+
+  async createLabel(
+    deviceId: string,
+    payload: { name: string; color: string }
+  ): Promise<{ label: ContactLabelItem }> {
+    return apiFetch(`/api/wa/${encodeURIComponent(deviceId)}/labels`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  async deleteLabel(deviceId: string, labelId: string): Promise<{ ok: boolean }> {
+    return apiFetch(
+      `/api/wa/${encodeURIComponent(deviceId)}/labels/${encodeURIComponent(labelId)}`,
+      { method: 'DELETE' }
+    );
+  },
+
+  async addContactsToLabel(
+    deviceId: string,
+    labelId: string,
+    contacts: Array<{ jid: string; name?: string }>
+  ): Promise<{ ok: boolean; added: number }> {
+    return apiFetch(
+      `/api/wa/${encodeURIComponent(deviceId)}/labels/${encodeURIComponent(labelId)}/contacts`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ contacts }),
+      }
+    );
+  },
+
+  async listCrmContacts(
+    deviceId: string,
+    params: { labelId?: string; search?: string } = {}
+  ): Promise<{ contacts: CrmContactRecord[] }> {
+    const qs = new URLSearchParams();
+    if (params.labelId) qs.set('labelId', params.labelId);
+    if (params.search) qs.set('search', params.search);
+    return apiFetch(`/api/wa/${encodeURIComponent(deviceId)}/crm/contacts?${qs.toString()}`);
+  },
+
+  async assignContactLabels(
+    deviceId: string,
+    jid: string,
+    payload: { name?: string; notes?: string | null; labelIds: string[] }
+  ): Promise<{ contact: CrmContactRecord }> {
+    return apiFetch(
+      `/api/wa/${encodeURIComponent(deviceId)}/contacts/${encodeURIComponent(jid)}/labels`,
+      {
+        method: 'PUT',
+        body: JSON.stringify(payload),
+      }
+    );
+  },
+
+  // Templates
+  async listTemplates(deviceId: string): Promise<{ templates: ChatTemplateRecord[] }> {
+    return apiFetch(`/api/wa/${encodeURIComponent(deviceId)}/templates`);
+  },
+
+  async createTemplate(
+    deviceId: string,
+    payload: { title: string; category: string; content: string }
+  ): Promise<{ template: ChatTemplateRecord }> {
+    return apiFetch(`/api/wa/${encodeURIComponent(deviceId)}/templates`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  async updateTemplate(
+    deviceId: string,
+    templateId: string,
+    payload: { title?: string; category?: string; content?: string }
+  ): Promise<{ template: ChatTemplateRecord }> {
+    return apiFetch(
+      `/api/wa/${encodeURIComponent(deviceId)}/templates/${encodeURIComponent(templateId)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(payload),
+      }
+    );
+  },
+
+  async deleteTemplate(deviceId: string, templateId: string): Promise<{ ok: boolean }> {
+    return apiFetch(
+      `/api/wa/${encodeURIComponent(deviceId)}/templates/${encodeURIComponent(templateId)}`,
+      { method: 'DELETE' }
+    );
+  },
+
+  // Broadcast Anti-Ban
+  async listBroadcasts(deviceId: string): Promise<{ campaigns: BroadcastCampaignRecord[] }> {
+    return apiFetch(`/api/wa/${encodeURIComponent(deviceId)}/broadcasts`);
+  },
+
+  async getBroadcastDetail(
+    deviceId: string,
+    campaignId: string
+  ): Promise<{ campaign: BroadcastCampaignRecord }> {
+    return apiFetch(
+      `/api/wa/${encodeURIComponent(deviceId)}/broadcasts/${encodeURIComponent(campaignId)}`
+    );
+  },
+
+  async createBroadcast(
+    deviceId: string,
+    payload: {
+      name: string;
+      message: string;
+      labelIds: string[];
+      manualRecipients: Array<{ jid: string; name: string }>;
+      minDelaySec: number;
+      maxDelaySec: number;
+      batchSize: number;
+      batchPauseSec: number;
+      useInvisibleChars: boolean;
+      useSpintax: boolean;
+      appendUniqueSuffix: boolean;
+      validateNumber: boolean;
+      simulateTyping: boolean;
+      dailyLimit: number;
+      enforceQuietHours: boolean;
+      activeStartHour: number;
+      activeEndHour: number;
+      cooldownHours: number;
+      shuffleRecipients: boolean;
+    }
+  ): Promise<{ campaign: BroadcastCampaignRecord }> {
+    return apiFetch(`/api/wa/${encodeURIComponent(deviceId)}/broadcasts`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  async listBroadcastBlacklist(
+    deviceId: string
+  ): Promise<{ blacklist: BroadcastBlacklistRecord[] }> {
+    return apiFetch(`/api/wa/${encodeURIComponent(deviceId)}/broadcasts/blacklist`);
+  },
+
+  async addBroadcastBlacklist(
+    deviceId: string,
+    payload: { jid: string; reason?: string | null }
+  ): Promise<{ item: BroadcastBlacklistRecord }> {
+    return apiFetch(`/api/wa/${encodeURIComponent(deviceId)}/broadcasts/blacklist`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  async deleteBroadcastBlacklist(deviceId: string, id: string): Promise<{ ok: boolean }> {
+    return apiFetch(
+      `/api/wa/${encodeURIComponent(deviceId)}/broadcasts/blacklist/${encodeURIComponent(id)}`,
+      { method: 'DELETE' }
+    );
+  },
+
+  async controlBroadcast(
+    deviceId: string,
+    campaignId: string,
+    action: 'pause' | 'resume' | 'cancel'
+  ): Promise<{ ok: boolean }> {
+    return apiFetch(
+      `/api/wa/${encodeURIComponent(deviceId)}/broadcasts/${encodeURIComponent(campaignId)}/${action}`,
+      { method: 'POST' }
+    );
+  },
+
+  // AI CLI
+  async getAiPresets(): Promise<{ presets: AiCliPresetRecord[] }> {
+    return apiFetch('/api/ai/presets');
+  },
+
+  async listAiConfigs(): Promise<{ configs: AiCliConfigRecord[] }> {
+    return apiFetch('/api/ai/configs');
+  },
+
+  async createAiConfig(payload: {
+    name: string;
+    preset: string;
+    connectionType: 'local' | 'ssh';
+    command: string;
+    args: string[];
+    systemPrompt: string;
+    useKnowledgeBase: boolean;
+    knowledgeBase: string;
+    sshHost?: string | null;
+    sshPort?: number;
+    sshUsername?: string | null;
+    sshAuthType?: 'password' | 'private_key';
+    sshSecret?: string;
+    sshPassphrase?: string;
+    timeoutSec: number;
+    isActive: boolean;
+  }): Promise<{ config: AiCliConfigRecord }> {
+    return apiFetch('/api/ai/configs', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  async updateAiConfig(
+    id: string,
+    payload: {
+      name?: string;
+      preset?: string;
+      connectionType?: 'local' | 'ssh';
+      command?: string;
+      args?: string[];
+      systemPrompt?: string;
+      useKnowledgeBase?: boolean;
+      knowledgeBase?: string;
+      sshHost?: string | null;
+      sshPort?: number;
+      sshUsername?: string | null;
+      sshAuthType?: 'password' | 'private_key';
+      sshSecret?: string;
+      sshPassphrase?: string;
+      timeoutSec?: number;
+      isActive?: boolean;
+    }
+  ): Promise<{ config: AiCliConfigRecord }> {
+    return apiFetch(`/api/ai/configs/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  async testAiSsh(id: string): Promise<{ ok: boolean; message: string; binaryPath?: string }> {
+    return apiFetch(`/api/ai/configs/${encodeURIComponent(id)}/test-ssh`, {
+      method: 'POST',
+    });
+  },
+
+  async activateAiConfig(id: string): Promise<{ config: AiCliConfigRecord }> {
+    return apiFetch(`/api/ai/configs/${encodeURIComponent(id)}/activate`, {
+      method: 'POST',
+    });
+  },
+
+  async deleteAiConfig(id: string): Promise<{ ok: boolean }> {
+    return apiFetch(`/api/ai/configs/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+  },
+
+  async generateAi(payload: {
+    prompt: string;
+    mode: 'reply' | 'rewrite' | 'spintax' | 'custom';
+    contextMessages?: Array<{ sender: string; text: string }>;
+    configId?: string;
+  }): Promise<{ output: string; provider: string }> {
+    return apiFetch('/api/ai/generate', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+};
+
+export function formatChatTime(iso: string): string {
+  if (!iso) return '';
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return '';
+
+  const now = new Date();
+  const sameDay =
+    date.getFullYear() === now.getFullYear() &&
+    date.getMonth() === now.getMonth() &&
+    date.getDate() === now.getDate();
+
+  if (sameDay) {
+    return date.toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' });
+  }
+
+  const yesterday = new Date(now);
+  yesterday.setDate(now.getDate() - 1);
+  const isYesterday =
+    date.getFullYear() === yesterday.getFullYear() &&
+    date.getMonth() === yesterday.getMonth() &&
+    date.getDate() === yesterday.getDate();
+
+  if (isYesterday) return 'Kemarin';
+
+  return date.toLocaleDateString('id-ID', { day: '2-digit', month: '2-digit', year: '2-digit' });
+}
+
+export function formatMessageTime(iso: string): string {
+  if (!iso) return '';
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return '';
+  return date.toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' });
+}
+
+export function formatDateDivider(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return '';
+  const now = new Date();
+  const sameDay =
+    date.getFullYear() === now.getFullYear() &&
+    date.getMonth() === now.getMonth() &&
+    date.getDate() === now.getDate();
+  if (sameDay) return 'HARI INI';
+
+  const yesterday = new Date(now);
+  yesterday.setDate(now.getDate() - 1);
+  if (
+    date.getFullYear() === yesterday.getFullYear() &&
+    date.getMonth() === yesterday.getMonth() &&
+    date.getDate() === yesterday.getDate()
+  ) {
+    return 'KEMARIN';
+  }
+
+  return date.toLocaleDateString('id-ID', {
+    day: 'numeric',
+    month: 'long',
+    year: 'numeric',
+  });
+}
+
+export function formatJidLabel(jid: string, name?: string): string {
+  if (name && name.trim().length > 0) return name;
+  return jid.replace(/@(s\.whatsapp\.net|g\.us|newsletter|lid|broadcast)$/, '');
+}
+
+const SENDER_COLORS = [
+  '#53bdeb',
+  '#06cf9c',
+  '#f15c6d',
+  '#ffb74d',
+  '#ba68c8',
+  '#4dd0e1',
+  '#aed581',
+  '#ff8a65',
+];
+
+export function getSenderColor(seed: string): string {
+  let hash = 0;
+  for (let i = 0; i < seed.length; i++) {
+    hash = (hash * 31 + seed.charCodeAt(i)) | 0;
+  }
+  return SENDER_COLORS[Math.abs(hash) % SENDER_COLORS.length] ?? '#53bdeb';
+}

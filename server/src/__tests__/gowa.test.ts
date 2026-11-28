@@ -1,0 +1,523 @@
+import { describe, it, expect, beforeEach } from 'vitest';
+import request from 'supertest';
+import bcrypt from 'bcryptjs';
+import { createApp, type AppDependencies } from '../app.js';
+
+function setupGowaTestApp(): {
+  app: ReturnType<typeof createApp>;
+  sentMessages: Array<{ deviceId: string; phone: string; message: string }>;
+} {
+  const now = new Date();
+  const sentMessages: Array<{ deviceId: string; phone: string; message: string }> = [];
+
+  const users = [
+    {
+      id: 'u-admin',
+      username: 'admin',
+      email: 'admin@test.local',
+      name: 'Admin',
+      passwordHash: bcrypt.hashSync('Admin123!', 4),
+      role: 'ADMIN' as const,
+      isActive: true,
+      createdAt: now,
+      updatedAt: now,
+    },
+    {
+      id: 'u-readonly',
+      username: 'viewer',
+      email: 'viewer@test.local',
+      name: 'Viewer',
+      passwordHash: bcrypt.hashSync('Viewer123!', 4),
+      role: 'USER' as const,
+      isActive: true,
+      createdAt: now,
+      updatedAt: now,
+    },
+    {
+      id: 'u-noaccess',
+      username: 'outsider',
+      email: 'outsider@test.local',
+      name: 'Outsider',
+      passwordHash: bcrypt.hashSync('Outsider123!', 4),
+      role: 'USER' as const,
+      isActive: true,
+      createdAt: now,
+      updatedAt: now,
+    },
+  ];
+
+  const devices = [
+    {
+      id: 'd-1',
+      gowaDeviceId: 'dev-main',
+      label: 'Main',
+      phoneJid: '628111111111@s.whatsapp.net',
+      createdAt: now,
+      updatedAt: now,
+    },
+  ];
+
+  const accesses = [
+    { id: 'a-ro', userId: 'u-readonly', deviceId: 'd-1', canSend: false, createdAt: now },
+  ];
+
+  const chatPrefs: Array<{
+    id: string;
+    userId: string;
+    deviceId: string;
+    chatJid: string;
+    isPinned: boolean;
+    pinnedAt: Date | null;
+    isArchived: boolean;
+    markedUnread: boolean;
+    lastReadAt: Date | null;
+    updatedAt: Date;
+  }> = [];
+
+  const savedContacts: Array<{
+    id: string;
+    deviceId: string;
+    jid: string;
+    name: string;
+    notes: string | null;
+    createdAt: Date;
+    updatedAt: Date;
+  }> = [];
+
+  const prismaMock = {
+    user: {
+      findFirst: async ({ where }: { where: Record<string, unknown> }) => {
+        if (Array.isArray(where.OR)) {
+          return (
+            users.find((u) =>
+              (where.OR as Array<Record<string, string>>).some(
+                (c) => (c.username && u.username === c.username) || (c.email && u.email === c.email)
+              )
+            ) ?? null
+          );
+        }
+        return null;
+      },
+      findUnique: async ({ where }: { where: { id?: string } }) => {
+        const found = users.find((u) => u.id === where.id);
+        if (!found) return null;
+        return {
+          ...found,
+          deviceAccess: accesses
+            .filter((a) => a.userId === found.id)
+            .map((a) => ({ ...a, device: devices.find((d) => d.id === a.deviceId)! })),
+        };
+      },
+      findMany: async () => [],
+    },
+    device: {
+      findMany: async () => devices,
+      findUnique: async ({ where }: { where: { id?: string; gowaDeviceId?: string } }) =>
+        devices.find(
+          (d) =>
+            (where.id && d.id === where.id) ||
+            (where.gowaDeviceId && d.gowaDeviceId === where.gowaDeviceId)
+        ) ?? null,
+    },
+    userDeviceAccess: {
+      findUnique: async ({
+        where,
+      }: {
+        where: { userId_deviceId: { userId: string; deviceId: string } };
+      }) =>
+        accesses.find(
+          (a) =>
+            a.userId === where.userId_deviceId.userId &&
+            a.deviceId === where.userId_deviceId.deviceId
+        ) ?? null,
+    },
+    messageLog: {
+      create: async () => ({ id: 'ml-1' }),
+      findMany: async () => [],
+    },
+    chatPreference: {
+      findMany: async ({ where }: { where: { userId: string; deviceId: string } }) =>
+        chatPrefs.filter((p) => p.userId === where.userId && p.deviceId === where.deviceId),
+      upsert: async ({
+        where,
+        create,
+        update,
+      }: {
+        where: { userId_deviceId_chatJid: { userId: string; deviceId: string; chatJid: string } };
+        create: {
+          userId: string;
+          deviceId: string;
+          chatJid: string;
+          isPinned?: boolean;
+          pinnedAt?: Date | null;
+          isArchived?: boolean;
+          markedUnread?: boolean;
+          lastReadAt?: Date | null;
+        };
+        update: {
+          isPinned?: boolean;
+          pinnedAt?: Date | null;
+          isArchived?: boolean;
+          markedUnread?: boolean;
+          lastReadAt?: Date | null;
+        };
+      }) => {
+        const key = where.userId_deviceId_chatJid;
+        const existing = chatPrefs.find(
+          (p) => p.userId === key.userId && p.deviceId === key.deviceId && p.chatJid === key.chatJid
+        );
+        if (existing) {
+          Object.assign(existing, update, { updatedAt: new Date() });
+          return existing;
+        }
+        const created = {
+          id: `cp-${chatPrefs.length + 1}`,
+          userId: create.userId,
+          deviceId: create.deviceId,
+          chatJid: create.chatJid,
+          isPinned: create.isPinned ?? false,
+          pinnedAt: create.pinnedAt ?? null,
+          isArchived: create.isArchived ?? false,
+          markedUnread: create.markedUnread ?? false,
+          lastReadAt: create.lastReadAt ?? null,
+          updatedAt: new Date(),
+        };
+        chatPrefs.push(created);
+        return created;
+      },
+    },
+    savedContact: {
+      findMany: async ({ where }: { where: { deviceId: string } }) =>
+        savedContacts.filter((c) => c.deviceId === where.deviceId),
+      upsert: async ({
+        where,
+        create,
+        update,
+      }: {
+        where: { deviceId_jid: { deviceId: string; jid: string } };
+        create: { deviceId: string; jid: string; name: string; notes?: string | null };
+        update: { name: string; notes?: string | null };
+      }) => {
+        const key = where.deviceId_jid;
+        const existing = savedContacts.find(
+          (c) => c.deviceId === key.deviceId && c.jid === key.jid
+        );
+        if (existing) {
+          existing.name = update.name;
+          if (update.notes !== undefined) existing.notes = update.notes;
+          existing.updatedAt = new Date();
+          return existing;
+        }
+        const created = {
+          id: `sc-${savedContacts.length + 1}`,
+          deviceId: create.deviceId,
+          jid: create.jid,
+          name: create.name,
+          notes: create.notes ?? null,
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        };
+        savedContacts.push(created);
+        return created;
+      },
+      deleteMany: async ({ where }: { where: { deviceId: string; jid: string } }) => {
+        for (let i = savedContacts.length - 1; i >= 0; i--) {
+          if (savedContacts[i]!.deviceId === where.deviceId && savedContacts[i]!.jid === where.jid) {
+            savedContacts.splice(i, 1);
+          }
+        }
+        return { count: 1 };
+      },
+    },
+  };
+
+  const gowaMock = {
+    baseUrl: 'https://gowa.example.test',
+    listDevices: async () => [],
+    createDevice: async (id: string) => ({ id }),
+    deleteDevice: async () => ({ ok: true }),
+    getDeviceStatus: async () => ({ device_id: 'dev-main', is_connected: true, is_logged_in: true }),
+    getLoginQr: async () => ({ qr_link: 'https://gowa.example.test/qr.png', qr_duration: 30 }),
+    logoutDevice: async () => ({ ok: true }),
+    reconnectDevice: async () => ({ ok: true }),
+    getChats: async () => ({
+      data: [
+        { jid: '628123456@s.whatsapp.net', name: 'Ait Hendi', last_message_time: '2026-11-28T02:00:00Z' },
+        { jid: '120363367494139018@g.us', name: 'Group 120363367494139018', last_message_time: '2026-11-28T01:50:00Z' },
+        { jid: '120363170549284924@newsletter', name: 'Newsletter 120363170549284924', last_message_time: '2026-11-28T01:40:00Z' },
+      ],
+      pagination: { limit: 50, offset: 0, total: 3 },
+    }),
+    getChatMessages: async () => ({
+      data: [{ id: 'm1', chat_jid: '628123456@s.whatsapp.net', sender_jid: '628123456@s.whatsapp.net', content: 'Halo', is_from_me: false }],
+      pagination: { limit: 50, offset: 0, total: 1 },
+    }),
+    sendMessage: async (deviceId: string, payload: { phone: string; message: string }) => {
+      sentMessages.push({ deviceId, phone: payload.phone, message: payload.message });
+      return { message_id: 'm-sent-1', status: 'sent' };
+    },
+    sendImage: async () => ({ message_id: 'img-1', status: 'sent' }),
+    sendFile: async () => ({ message_id: 'file-1', status: 'sent' }),
+    reactMessage: async () => ({ status: 'ok' }),
+    revokeMessage: async () => ({ status: 'ok' }),
+    markMessageRead: async () => ({ status: 'ok' }),
+    getContacts: async () => ({
+      data: [{ jid: '628123456@s.whatsapp.net', name: 'Hc Lukman H. SIT' }],
+    }),
+    getGroups: async () => ({
+      data: [{ JID: '120363367494139018@g.us', Name: 'PONTREN Jakarta Timur' }],
+    }),
+    getNewsletters: async () => ({
+      data: [
+        {
+          id: '120363170549284924@newsletter',
+          thread_metadata: { name: { text: 'PERSIB' } },
+        },
+      ],
+    }),
+    getAvatar: async () => ({ url: 'https://pps.whatsapp.net/pic.jpg' }),
+    downloadMessageMedia: async (_deviceId: string, messageId: string, _phone: string) => ({
+      message_id: messageId,
+      file_url: 'https://gowa.example.test/statics/media/decrypted-doc-no-ext',
+      file_path: 'statics/media/decrypted-doc-no-ext',
+    }),
+    fetchMedia: async (url: string) => {
+      if (url.includes('doc-no-ext')) {
+        return { contentType: 'application/pdf', buffer: Buffer.from('%PDF-1.4') };
+      }
+      return { contentType: 'image/png', buffer: Buffer.from('PNG') };
+    },
+  };
+
+  const app = createApp({
+    prisma: prismaMock as unknown as AppDependencies['prisma'],
+    gowa: gowaMock as unknown as AppDependencies['gowa'],
+    jwtSecret: 'test-jwt-secret-key-at-least-32-chars!!',
+  });
+
+  return { app, sentMessages };
+}
+
+describe('GOWA Proxy, IDOR & SSRF Guards', () => {
+  let app: ReturnType<typeof createApp>;
+  let sentMessages: Array<{ deviceId: string; phone: string; message: string }>;
+
+  beforeEach(() => {
+    const setup = setupGowaTestApp();
+    app = setup.app;
+    sentMessages = setup.sentMessages;
+  });
+
+  async function loginAs(identifier: string, password: string): Promise<string> {
+    const res = await request(app).post('/api/auth/login').send({ identifier, password });
+    return res.body.token as string;
+  }
+
+  it('blocks user without device access (IDOR) with 403', async () => {
+    const token = await loginAs('outsider', 'Outsider123!');
+    const res = await request(app)
+      .get('/api/wa/dev-main/chats')
+      .set('Authorization', `Bearer ${token}`);
+
+    expect(res.status).toBe(403);
+  });
+
+  it('allows read-only user to view chats but blocks sending message with 403', async () => {
+    const token = await loginAs('viewer', 'Viewer123!');
+
+    const chatsRes = await request(app)
+      .get('/api/wa/dev-main/chats')
+      .set('Authorization', `Bearer ${token}`);
+    expect(chatsRes.status).toBe(200);
+    expect(chatsRes.body.results.data).toHaveLength(3);
+
+    const sendRes = await request(app)
+      .post('/api/wa/dev-main/send/message')
+      .set('Authorization', `Bearer ${token}`)
+      .send({ phone: '628123456@s.whatsapp.net', message: 'Test' });
+    expect(sendRes.status).toBe(403);
+    expect(sentMessages).toHaveLength(0);
+  });
+
+  it('allows admin to send message through GOWA', async () => {
+    const token = await loginAs('admin', 'Admin123!');
+    const res = await request(app)
+      .post('/api/wa/dev-main/send/message')
+      .set('Authorization', `Bearer ${token}`)
+      .send({ phone: '628123456@s.whatsapp.net', message: 'Halo dunia' });
+
+    expect(res.status).toBe(200);
+    expect(sentMessages).toHaveLength(1);
+    expect(sentMessages[0]?.message).toBe('Halo dunia');
+  });
+
+  it('rejects SSRF media proxy URLs outside allowed hosts with 400', async () => {
+    const token = await loginAs('admin', 'Admin123!');
+    const res = await request(app)
+      .get('/api/wa/dev-main/media')
+      .query({ url: 'http://169.254.169.254/latest/meta-data/' })
+      .set('Authorization', `Bearer ${token}`);
+
+    expect(res.status).toBe(400);
+  });
+
+  it('sets Content-Disposition with preserved filename and inferred extension when downloading media', async () => {
+    const token = await loginAs('admin', 'Admin123!');
+
+    const withExt = await request(app)
+      .get('/api/wa/dev-main/media')
+      .query({
+        url: 'https://gowa.example.test/statics/media/abc123',
+        download: '1',
+        filename: 'Laporan Keuangan.pdf',
+      })
+      .set('Authorization', `Bearer ${token}`);
+
+    expect(withExt.status).toBe(200);
+    expect(withExt.headers['content-disposition']).toContain('attachment;');
+    expect(withExt.headers['content-disposition']).toContain('filename="Laporan Keuangan.pdf"');
+
+    const inferredExt = await request(app)
+      .get('/api/wa/dev-main/media')
+      .query({
+        url: 'https://gowa.example.test/statics/media/doc-no-ext',
+        download: '1',
+        filename: '../surat_resmi',
+      })
+      .set('Authorization', `Bearer ${token}`);
+
+    expect(inferredExt.status).toBe(200);
+    expect(inferredExt.headers['content-disposition']).toContain('filename="surat_resmi.pdf"');
+  });
+
+  it('downloads decrypted message media via GOWA /message/:id/download with preserved PDF filename', async () => {
+    const token = await loginAs('admin', 'Admin123!');
+
+    const res = await request(app)
+      .get('/api/wa/dev-main/messages/m-pdf-1/media')
+      .query({
+        phone: '628123456@s.whatsapp.net',
+        filename: 'Laporan_2026.pdf',
+        download: '1',
+      })
+      .set('Authorization', `Bearer ${token}`);
+
+    expect(res.status).toBe(200);
+    expect(res.headers['content-type']).toContain('application/pdf');
+    expect(res.headers['content-disposition']).toContain('attachment;');
+    expect(res.headers['content-disposition']).toContain('filename="Laporan_2026.pdf"');
+    expect(Buffer.from(res.body).toString('utf8')).toBe('%PDF-1.4');
+  });
+
+  it('enriches chat names from GOWA contacts, groups, and newsletters', async () => {
+    const token = await loginAs('admin', 'Admin123!');
+
+    const res = await request(app)
+      .get('/api/wa/dev-main/chats')
+      .set('Authorization', `Bearer ${token}`);
+
+    expect(res.status).toBe(200);
+    const byJid = new Map<string, string>(
+      (res.body.results.data as Array<{ jid: string; name: string }>).map((c) => [c.jid, c.name])
+    );
+    expect(byJid.get('628123456@s.whatsapp.net')).toBe('Hc Lukman H. SIT');
+    expect(byJid.get('120363367494139018@g.us')).toBe('PONTREN Jakarta Timur');
+    expect(byJid.get('120363170549284924@newsletter')).toBe('PERSIB');
+  });
+
+  it('pins a chat and returns pinned chats first in GET /chats', async () => {
+    const token = await loginAs('admin', 'Admin123!');
+
+    const pinRes = await request(app)
+      .patch('/api/wa/dev-main/chats/120363170549284924%40newsletter/preferences')
+      .set('Authorization', `Bearer ${token}`)
+      .send({ isPinned: true });
+
+    expect(pinRes.status).toBe(200);
+    expect(pinRes.body.preference.isPinned).toBe(true);
+
+    const chatsRes = await request(app)
+      .get('/api/wa/dev-main/chats')
+      .set('Authorization', `Bearer ${token}`);
+
+    expect(chatsRes.status).toBe(200);
+    const list = chatsRes.body.results.data as Array<{ jid: string; is_pinned?: boolean }>;
+    expect(list[0]?.jid).toBe('120363170549284924@newsletter');
+    expect(list[0]?.is_pinned).toBe(true);
+  });
+
+  it('tracks unread state via lastReadAt and markRead preference', async () => {
+    const token = await loginAs('admin', 'Admin123!');
+
+    // Mark chat as read at an older timestamp than its last_message_time (2026-11-28T02:00:00Z)
+    const oldReadRes = await request(app)
+      .patch('/api/wa/dev-main/chats/628123456%40s.whatsapp.net/preferences')
+      .set('Authorization', `Bearer ${token}`)
+      .send({ lastReadAt: '2026-11-28T01:00:00Z', markedUnread: false });
+    expect(oldReadRes.status).toBe(200);
+
+    const beforeOpen = await request(app)
+      .get('/api/wa/dev-main/chats')
+      .set('Authorization', `Bearer ${token}`);
+    const unreadChat = (beforeOpen.body.results.data as Array<{ jid: string; is_unread?: boolean; unread_count?: number }>).find(
+      (c) => c.jid === '628123456@s.whatsapp.net'
+    );
+    expect(unreadChat?.is_unread).toBe(true);
+    expect(unreadChat?.unread_count).toBeGreaterThanOrEqual(1);
+
+    // Mark as read now
+    const readNowRes = await request(app)
+      .patch('/api/wa/dev-main/chats/628123456%40s.whatsapp.net/preferences')
+      .set('Authorization', `Bearer ${token}`)
+      .send({ markRead: true });
+    expect(readNowRes.status).toBe(200);
+
+    const afterOpen = await request(app)
+      .get('/api/wa/dev-main/chats')
+      .set('Authorization', `Bearer ${token}`);
+    const readChat = (afterOpen.body.results.data as Array<{ jid: string; is_unread?: boolean; unread_count?: number }>).find(
+      (c) => c.jid === '628123456@s.whatsapp.net'
+    );
+    expect(readChat?.is_unread).toBe(false);
+    expect(readChat?.unread_count).toBe(0);
+  });
+
+  it('saves a new contact and prioritizes saved contact name in GET /chats and GET /contacts', async () => {
+    const token = await loginAs('admin', 'Admin123!');
+
+    const saveRes = await request(app)
+      .post('/api/wa/dev-main/contacts')
+      .set('Authorization', `Bearer ${token}`)
+      .send({
+        jid: '628123456@s.whatsapp.net',
+        name: 'Budi VIP Client',
+        notes: 'PIC Pengadaan',
+      });
+
+    expect(saveRes.status).toBe(201);
+    expect(saveRes.body.contact.name).toBe('Budi VIP Client');
+
+    const chatsRes = await request(app)
+      .get('/api/wa/dev-main/chats')
+      .set('Authorization', `Bearer ${token}`);
+    const found = (
+      chatsRes.body.results.data as Array<{
+        jid: string;
+        name: string;
+        is_saved_contact?: boolean;
+        contact_notes?: string | null;
+      }>
+    ).find((c) => c.jid === '628123456@s.whatsapp.net');
+    expect(found?.name).toBe('Budi VIP Client');
+    expect(found?.is_saved_contact).toBe(true);
+    expect(found?.contact_notes).toBe('PIC Pengadaan');
+
+    const contactsRes = await request(app)
+      .get('/api/wa/dev-main/contacts')
+      .set('Authorization', `Bearer ${token}`);
+    const inDir = (contactsRes.body.results.data as Array<{ jid: string; name: string }>).find(
+      (c) => c.jid === '628123456@s.whatsapp.net'
+    );
+    expect(inDir?.name).toBe('Budi VIP Client');
+  });
+});

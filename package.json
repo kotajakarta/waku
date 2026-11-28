@@ -1,0 +1,18 @@
+{
+  "name": "wa-gowa-webapp",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "dev": "concurrently -n server,client -c cyan,green \"npm --prefix server run dev\" \"npm --prefix client run dev\"",
+    "build": "npm --prefix server run build && npm --prefix client run build",
+    "test": "npm --prefix server run test",
+    "typecheck": "npm --prefix server run typecheck && npm --prefix client run typecheck",
+    "db:push": "npm --prefix server run db:push",
+    "db:seed": "npm --prefix server run db:seed"
+  },
+  "devDependencies": {
+    "@yao-pkg/pkg": "^6.26.1",
+    "concurrently": "^9.1.2",
+    "esbuild": "^0.28.2"
+  }
+}

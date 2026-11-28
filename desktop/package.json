@@ -1,0 +1,57 @@
+{
+  "name": "waku-desktop",
+  "version": "1.0.0",
+  "description": "WAKU — Enterprise Messaging Desktop Application",
+  "private": true,
+  "main": "main.cjs",
+  "scripts": {
+    "build:win": "electron-builder --win --x64"
+  },
+  "devDependencies": {
+    "electron": "^35.1.5",
+    "electron-builder": "^26.0.12"
+  },
+  "build": {
+    "appId": "id.waku.desktop",
+    "productName": "WAKU",
+    "asar": true,
+    "asarUnpack": [
+      "server.cjs",
+      "public/**/*"
+    ],
+    "directories": {
+      "output": "../dist-win"
+    },
+    "files": [
+      "main.cjs",
+      "preload.cjs",
+      "setup.html",
+      "waku.ico",
+      "server.cjs",
+      "public/**/*"
+    ],
+    "extraResources": [
+      {
+        "from": "prisma-win",
+        "to": "prisma-win"
+      },
+      {
+        "from": ".env.example",
+        "to": ".env.example"
+      }
+    ],
+    "win": {
+      "icon": "waku.ico",
+      "target": [
+        {
+          "target": "portable",
+          "arch": ["x64"]
+        }
+      ],
+      "signAndEditExecutable": false
+    },
+    "portable": {
+      "artifactName": "waku.exe"
+    }
+  }
+}

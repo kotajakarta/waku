@@ -1,0 +1,522 @@
+<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline';" />
+  <title>WAKU — Pengaturan Awal</title>
+  <style>
+    :root {
+      --bg: #f8fafc;
+      --surface: #ffffff;
+      --border: #e2e8f0;
+      --text: #0f172a;
+      --muted: #64748b;
+      --primary: #ea580c;
+      --primary-hover: #c2410c;
+      --blue: #1d4ed8;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      min-height: 100vh;
+      display: grid;
+      grid-template-columns: 320px 1fr;
+    }
+    .sidebar {
+      background: #0f172a;
+      color: #f8fafc;
+      padding: 36px 28px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+    .logo {
+      width: 38px;
+      height: 38px;
+      border-radius: 10px;
+      background: var(--primary);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-weight: 700;
+      font-size: 18px;
+      color: #fff;
+    }
+    .brand-title { font-weight: 700; font-size: 16px; }
+    .brand-sub { font-size: 12px; color: #94a3b8; }
+    .hero h1 { font-size: 22px; line-height: 1.35; margin: 0 0 10px; }
+    .hero p { font-size: 13px; color: #94a3b8; line-height: 1.6; margin: 0; }
+    .steps { margin-top: 22px; display: flex; flex-direction: column; gap: 10px; }
+    .step {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-size: 12.5px;
+      color: #cbd5e1;
+    }
+    .step-num {
+      width: 22px;
+      height: 22px;
+      border-radius: 999px;
+      background: rgba(234, 88, 12, 0.2);
+      border: 1px solid rgba(234, 88, 12, 0.5);
+      color: #fdba74;
+      font-weight: 600;
+      font-size: 11px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+    .foot { font-size: 11.5px; color: #64748b; }
+
+    .main {
+      padding: 28px 36px;
+      overflow-y: auto;
+      display: flex;
+      justify-content: center;
+      align-items: flex-start;
+    }
+    .card {
+      width: 100%;
+      max-width: 640px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 24px 28px;
+      box-shadow: 0 1px 3px rgba(15, 23, 42, 0.06);
+    }
+    .card h2 { margin: 0 0 4px; font-size: 18px; }
+    .card .desc { margin: 0 0 18px; font-size: 13px; color: var(--muted); }
+
+    .section {
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 16px;
+      margin-bottom: 16px;
+      background: #fcfdff;
+    }
+    .section-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 12px;
+    }
+    .section-title {
+      font-size: 13.5px;
+      font-weight: 600;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .badge {
+      font-size: 10.5px;
+      padding: 2px 7px;
+      border-radius: 999px;
+      font-weight: 600;
+    }
+    .badge-req { background: #ffedd5; color: #c2410c; }
+    .badge-opt { background: #eff6ff; color: #1d4ed8; }
+
+    .toggle-btn {
+      background: none;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 4px 9px;
+      font-size: 11.5px;
+      color: var(--blue);
+      cursor: pointer;
+    }
+    .toggle-btn:hover { background: #eff6ff; }
+
+    .db-tabs {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+      margin-bottom: 12px;
+    }
+    .db-tab {
+      border: 1.5px solid var(--border);
+      border-radius: 8px;
+      padding: 10px 12px;
+      background: #fff;
+      cursor: pointer;
+      text-align: left;
+      transition: all 0.15s ease;
+    }
+    .db-tab.active {
+      border-color: var(--primary);
+      background: #fff7ed;
+    }
+    .db-tab-title { font-size: 12.5px; font-weight: 600; color: var(--text); }
+    .db-tab-sub { font-size: 11px; color: var(--muted); margin-top: 2px; }
+    .sqlite-info {
+      background: #f0fdf4;
+      border: 1px solid #bbf7d0;
+      color: #166534;
+      border-radius: 8px;
+      padding: 10px 12px;
+      font-size: 12px;
+      line-height: 1.5;
+    }
+
+    .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+    .grid-3 { display: grid; grid-template-columns: 2fr 1fr 1.5fr; gap: 10px; }
+    .field { margin-bottom: 10px; }
+    .field:last-child { margin-bottom: 0; }
+    label {
+      display: block;
+      font-size: 11.5px;
+      font-weight: 600;
+      color: #334155;
+      margin-bottom: 4px;
+    }
+    input {
+      width: 100%;
+      padding: 8px 10px;
+      border: 1px solid #cbd5e1;
+      border-radius: 7px;
+      font-size: 13px;
+      outline: none;
+      background: #fff;
+      color: var(--text);
+    }
+    input:focus {
+      border-color: var(--primary);
+      box-shadow: 0 0 0 3px rgba(234, 88, 12, 0.14);
+    }
+    .hint { font-size: 11.5px; color: var(--muted); margin-top: 4px; }
+
+    .error-box {
+      display: none;
+      background: #fef2f2;
+      border: 1px solid #fecaca;
+      color: #b91c1c;
+      padding: 10px 12px;
+      border-radius: 8px;
+      font-size: 12.5px;
+      margin-bottom: 14px;
+      white-space: pre-wrap;
+    }
+    .actions {
+      display: flex;
+      justify-content: flex-end;
+      align-items: center;
+      gap: 12px;
+      margin-top: 8px;
+    }
+    .status-text { font-size: 12.5px; color: var(--muted); }
+    .submit-btn {
+      background: var(--primary);
+      color: #fff;
+      border: none;
+      border-radius: 8px;
+      padding: 10px 20px;
+      font-size: 13.5px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .submit-btn:hover { background: var(--primary-hover); }
+    .submit-btn:disabled { opacity: 0.6; cursor: not-allowed; }
+    .hidden { display: none; }
+  </style>
+</head>
+<body>
+  <aside class="sidebar">
+    <div class="brand">
+      <div class="logo">W</div>
+      <div>
+        <div class="brand-title">WAKU Desktop</div>
+        <div class="brand-sub">Enterprise Messaging</div>
+      </div>
+    </div>
+
+    <div class="hero">
+      <h1>Pengaturan Awal Workspace</h1>
+      <p>
+        Konfigurasi hanya dilakukan sekali saat pertama kali dibuka. Semua kredensial disimpan aman
+        secara lokal dan terenkripsi.
+      </p>
+      <div class="steps">
+        <div class="step"><span class="step-num">1</span> Hubungkan Database PostgreSQL</div>
+        <div class="step"><span class="step-num">2</span> Atur Server GOWA (bisa diubah nanti)</div>
+        <div class="step"><span class="step-num">3</span> Buat Akun Admin Baru</div>
+      </div>
+    </div>
+
+    <div class="foot">JWT Secret & Kunci Enkripsi AES-256 dibuat otomatis.</div>
+  </aside>
+
+  <main class="main">
+    <form id="setupForm" class="card">
+      <h2>Mulai Konfigurasi WAKU</h2>
+      <p class="desc">Isi koneksi database, server GOWA, dan akun admin untuk mulai menggunakan aplikasi.</p>
+
+      <div id="errorBox" class="error-box"></div>
+
+      <!-- 1. Database -->
+      <div class="section">
+        <div class="section-head">
+          <div class="section-title">
+            1. Pilihan Database
+            <span class="badge badge-req">Wajib</span>
+          </div>
+          <button type="button" id="toggleDbMode" class="toggle-btn hidden">Paste DATABASE_URL</button>
+        </div>
+
+        <div class="db-tabs">
+          <button type="button" id="tabSqlite" class="db-tab active">
+            <div class="db-tab-title">SQLite Lokal (Disarankan)</div>
+            <div class="db-tab-sub">Tanpa install server DB, langsung jalan</div>
+          </button>
+          <button type="button" id="tabPostgres" class="db-tab">
+            <div class="db-tab-title">PostgreSQL (Server DB)</div>
+            <div class="db-tab-sub">Untuk tim multi-user / database terpusat</div>
+          </button>
+        </div>
+
+        <div id="sqliteMode">
+          <div class="sqlite-info">
+            Database SQLite dan konfigurasi akan disimpan otomatis di folder
+            <code>data/</code> sejajar dengan <code>waku.exe</code>
+            (<code>data/waku.db</code> &amp; <code>data/.env</code>), sehingga mudah disalin atau dipindah ke PC lain.
+          </div>
+        </div>
+
+        <div id="postgresMode" class="hidden">
+          <div id="dbFormMode">
+            <div class="grid-3">
+              <div class="field">
+                <label for="dbHost">Host</label>
+                <input id="dbHost" type="text" value="127.0.0.1" placeholder="127.0.0.1" />
+              </div>
+              <div class="field">
+                <label for="dbPort">Port</label>
+                <input id="dbPort" type="number" value="5432" placeholder="5432" />
+              </div>
+              <div class="field">
+                <label for="dbName">Nama Database</label>
+                <input id="dbName" type="text" value="wa-js" placeholder="wa-js" />
+              </div>
+            </div>
+            <div class="grid-2" style="margin-top: 10px;">
+              <div class="field">
+                <label for="dbUser">Username DB</label>
+                <input id="dbUser" type="text" value="postgres" placeholder="postgres" />
+              </div>
+              <div class="field">
+                <label for="dbPass">Password DB</label>
+                <input id="dbPass" type="password" placeholder="••••••••" />
+              </div>
+            </div>
+          </div>
+
+          <div id="dbUrlMode" class="hidden">
+            <div class="field">
+              <label for="databaseUrl">DATABASE_URL</label>
+              <input id="databaseUrl" type="text" placeholder="postgresql://user:password@host:5432/wa-js" />
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 2. GOWA Server -->
+      <div class="section">
+        <div class="section-head">
+          <div class="section-title">
+            2. Pengaturan Server GOWA
+            <span class="badge badge-opt">Opsional</span>
+          </div>
+        </div>
+        <div class="field">
+          <label for="gowaUrl">URL Server GOWA</label>
+          <input id="gowaUrl" type="url" placeholder="https://gowa.domain-anda.com" />
+        </div>
+        <div class="grid-3">
+          <div class="field">
+            <label for="gowaUser">Username GOWA</label>
+            <input id="gowaUser" type="text" placeholder="username" />
+          </div>
+          <div class="field">
+            <label for="gowaPass">Password GOWA</label>
+            <input id="gowaPass" type="password" placeholder="••••••••" />
+          </div>
+          <div class="field">
+            <label for="gowaDevice">Device ID</label>
+            <input id="gowaDevice" type="text" placeholder="default" />
+          </div>
+        </div>
+        <div class="hint">Bisa dikosongkan dan ditambah/diubah kapan saja lewat menu Server GOWA di aplikasi.</div>
+      </div>
+
+      <!-- 3. Akun Admin Baru -->
+      <div class="section">
+        <div class="section-head">
+          <div class="section-title">
+            3. Buat Akun Admin Baru
+            <span class="badge badge-req">Database Baru</span>
+          </div>
+        </div>
+        <div class="grid-2">
+          <div class="field">
+            <label for="adminName">Nama Lengkap</label>
+            <input id="adminName" type="text" value="Administrator" placeholder="Administrator" />
+          </div>
+          <div class="field">
+            <label for="adminUsername">Username</label>
+            <input id="adminUsername" type="text" value="admin" placeholder="admin" />
+          </div>
+        </div>
+        <div class="grid-2" style="margin-top: 10px;">
+          <div class="field">
+            <label for="adminEmail">Email (opsional)</label>
+            <input id="adminEmail" type="email" placeholder="admin@waku.local" />
+          </div>
+          <div class="field">
+            <label for="adminPassword">Password (min 6 karakter)</label>
+            <input id="adminPassword" type="password" placeholder="••••••••" />
+          </div>
+        </div>
+        <div class="hint">Jika database sudah memiliki akun sebelumnya, Anda akan langsung masuk ke halaman login.</div>
+      </div>
+
+      <div class="actions">
+        <span id="statusText" class="status-text"></span>
+        <button id="submitBtn" type="submit" class="submit-btn">Simpan &amp; Mulai WAKU</button>
+      </div>
+    </form>
+  </main>
+
+  <script>
+    let dbType = 'sqlite';
+    let useRawUrl = false;
+    const tabSqlite = document.getElementById('tabSqlite');
+    const tabPostgres = document.getElementById('tabPostgres');
+    const sqliteMode = document.getElementById('sqliteMode');
+    const postgresMode = document.getElementById('postgresMode');
+    const toggleBtn = document.getElementById('toggleDbMode');
+    const dbFormMode = document.getElementById('dbFormMode');
+    const dbUrlMode = document.getElementById('dbUrlMode');
+    const errorBox = document.getElementById('errorBox');
+    const statusText = document.getElementById('statusText');
+    const submitBtn = document.getElementById('submitBtn');
+
+    function setDbType(next) {
+      dbType = next;
+      const isSqlite = dbType === 'sqlite';
+      tabSqlite.classList.toggle('active', isSqlite);
+      tabPostgres.classList.toggle('active', !isSqlite);
+      sqliteMode.classList.toggle('hidden', !isSqlite);
+      postgresMode.classList.toggle('hidden', isSqlite);
+      toggleBtn.classList.toggle('hidden', isSqlite);
+    }
+
+    tabSqlite.addEventListener('click', () => setDbType('sqlite'));
+    tabPostgres.addEventListener('click', () => setDbType('postgres'));
+
+    toggleBtn.addEventListener('click', () => {
+      useRawUrl = !useRawUrl;
+      dbFormMode.classList.toggle('hidden', useRawUrl);
+      dbUrlMode.classList.toggle('hidden', !useRawUrl);
+      toggleBtn.textContent = useRawUrl ? 'Pakai Form Host/Port' : 'Paste DATABASE_URL';
+    });
+
+    function showError(msg) {
+      errorBox.textContent = msg;
+      errorBox.style.display = 'block';
+    }
+
+    function clearError() {
+      errorBox.textContent = '';
+      errorBox.style.display = 'none';
+    }
+
+    (async () => {
+      try {
+        if (window.wakuSetup && window.wakuSetup.getDefaults) {
+          const defaults = await window.wakuSetup.getDefaults();
+          if (defaults?.dbType === 'postgres') setDbType('postgres');
+          if (defaults?.gowaUrl) document.getElementById('gowaUrl').value = defaults.gowaUrl;
+          if (defaults?.gowaDevice) document.getElementById('gowaDevice').value = defaults.gowaDevice;
+        }
+      } catch {}
+    })();
+
+    document.getElementById('setupForm').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      clearError();
+
+      let databaseUrl = '';
+      if (dbType === 'postgres') {
+        if (useRawUrl) {
+          databaseUrl = document.getElementById('databaseUrl').value.trim();
+        } else {
+          const host = document.getElementById('dbHost').value.trim();
+          const port = document.getElementById('dbPort').value.trim() || '5432';
+          const name = document.getElementById('dbName').value.trim();
+          const user = document.getElementById('dbUser').value.trim();
+          const pass = document.getElementById('dbPass').value;
+          if (!host || !name || !user) {
+            showError('Host, Nama Database, dan Username DB wajib diisi.');
+            return;
+          }
+          const encUser = encodeURIComponent(user);
+          const encPass = encodeURIComponent(pass);
+          const auth = pass ? `${encUser}:${encPass}` : encUser;
+          databaseUrl = `postgresql://${auth}@${host}:${port}/${encodeURIComponent(name)}`;
+        }
+
+        if (!databaseUrl.startsWith('postgresql://') && !databaseUrl.startsWith('postgres://')) {
+          showError('DATABASE_URL harus diawali postgresql:// atau postgres://');
+          return;
+        }
+      }
+
+      const payload = {
+        dbType,
+        databaseUrl,
+        gowa: {
+          baseUrl: document.getElementById('gowaUrl').value.trim(),
+          username: document.getElementById('gowaUser').value.trim(),
+          password: document.getElementById('gowaPass').value,
+          deviceId: document.getElementById('gowaDevice').value.trim(),
+        },
+        admin: {
+          name: document.getElementById('adminName').value.trim(),
+          username: document.getElementById('adminUsername').value.trim(),
+          email: document.getElementById('adminEmail').value.trim(),
+          password: document.getElementById('adminPassword').value,
+        },
+      };
+
+      submitBtn.disabled = true;
+      statusText.textContent =
+        dbType === 'sqlite'
+          ? 'Menyiapkan database SQLite lokal & menjalankan backend...'
+          : 'Menghubungkan ke PostgreSQL & menjalankan backend...';
+
+      try {
+        const res = await window.wakuSetup.saveAndStart(payload);
+        if (!res || !res.ok) {
+          showError(res?.error || 'Gagal menyimpan konfigurasi atau terhubung ke database.');
+          statusText.textContent = '';
+          submitBtn.disabled = false;
+        }
+      } catch (err) {
+        showError(err?.message || 'Terjadi kesalahan saat memulai aplikasi.');
+        statusText.textContent = '';
+        submitBtn.disabled = false;
+      }
+    });
+  </script>
+</body>
+</html>

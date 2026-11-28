@@ -1,0 +1,124 @@
+@import "tailwindcss";
+
+:root {
+  --bg-canvas: #f8fafc;
+  --bg-surface: #ffffff;
+  --bg-subtle: #f1f5f9;
+  --bg-hover: #f1f5f9;
+  --bg-active: #eff6ff;
+  --bg-input: #ffffff;
+  --bg-thread: #f8fafc;
+
+  --border-default: #e2e8f0;
+  --border-strong: #cbd5e1;
+
+  --text-primary: #0f172a;
+  --text-secondary: #475569;
+  --text-muted: #64748b;
+
+  /* Primary: Enterprise Royal Blue */
+  --primary: #1d4ed8;
+  --primary-hover: #1e40af;
+  --primary-soft: #eff6ff;
+  --primary-border: #bfdbfe;
+  --primary-fg: #ffffff;
+
+  /* Accent: Warm Enterprise Orange */
+  --accent: #ea580c;
+  --accent-hover: #c2410c;
+  --accent-soft: #fff7ed;
+  --accent-border: #fed7aa;
+  --accent-fg: #ffffff;
+
+  /* Bubbles */
+  --bubble-in: #ffffff;
+  --bubble-in-border: #e2e8f0;
+  --bubble-out: #1d4ed8;
+  --bubble-out-fg: #ffffff;
+  --bubble-out-muted: #bfdbfe;
+
+  /* Semantic */
+  --status-online: #10b981;
+  --status-warn: #f59e0b;
+  --status-danger: #e11d48;
+}
+
+.dark {
+  --bg-canvas: #09090b;
+  --bg-surface: #111114;
+  --bg-subtle: #18181b;
+  --bg-hover: #1e293b;
+  --bg-active: #172554;
+  --bg-input: #18181b;
+  --bg-thread: #0b0d12;
+
+  --border-default: #27272a;
+  --border-strong: #3f3f46;
+
+  --text-primary: #f4f4f5;
+  --text-secondary: #a1a1aa;
+  --text-muted: #71717a;
+
+  /* Primary: Crisp Blue for Dark */
+  --primary: #2563eb;
+  --primary-hover: #3b82f6;
+  --primary-soft: rgba(37, 99, 235, 0.16);
+  --primary-border: rgba(59, 130, 246, 0.35);
+  --primary-fg: #ffffff;
+
+  /* Accent: Vibrant Warm Orange */
+  --accent: #f97316;
+  --accent-hover: #fb923c;
+  --accent-soft: rgba(249, 115, 22, 0.16);
+  --accent-border: rgba(249, 115, 22, 0.35);
+  --accent-fg: #ffffff;
+
+  /* Bubbles */
+  --bubble-in: #18181b;
+  --bubble-in-border: #27272a;
+  --bubble-out: #1d4ed8;
+  --bubble-out-fg: #f8fafc;
+  --bubble-out-muted: #bfdbfe;
+
+  /* Semantic */
+  --status-online: #10b981;
+  --status-warn: #f59e0b;
+  --status-danger: #fb7185;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  background-color: var(--bg-canvas);
+  color: var(--text-primary);
+  font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  font-size: 14px;
+  font-feature-settings: "cv11", "ss01";
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Subtle enterprise scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(100, 116, 139, 0.25);
+  border-radius: 3px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(100, 116, 139, 0.45);
+}

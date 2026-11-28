@@ -1,0 +1,361 @@
+export interface GowaClientConfig {
+  baseUrl: string;
+  username: string;
+  password: string;
+}
+
+export class GowaApiError extends Error {
+  public readonly statusCode: number;
+
+  constructor(message: string, statusCode: number) {
+    super(message);
+    this.name = 'GowaApiError';
+    this.statusCode = statusCode;
+  }
+}
+
+export interface GowaMediaResult {
+  contentType: string;
+  buffer: Buffer;
+}
+
+export interface GowaDownloadedMedia {
+  message_id?: string;
+  file_url?: string;
+  file_path?: string;
+  filename?: string;
+  media_type?: string;
+}
+
+export interface GowaClient {
+  readonly baseUrl: string;
+  listDevices(): Promise<unknown>;
+  createDevice(deviceId: string): Promise<unknown>;
+  deleteDevice(deviceId: string): Promise<unknown>;
+  getDeviceStatus(deviceId: string): Promise<unknown>;
+  getLoginQr(deviceId: string): Promise<unknown>;
+  logoutDevice(deviceId: string): Promise<unknown>;
+  reconnectDevice(deviceId: string): Promise<unknown>;
+  getChats(
+    deviceId: string,
+    params: { limit?: number; offset?: number; search?: string; archived?: boolean }
+  ): Promise<unknown>;
+  getChatMessages(
+    deviceId: string,
+    chatJid: string,
+    params: { limit?: number; offset?: number; search?: string }
+  ): Promise<unknown>;
+  sendMessage(
+    deviceId: string,
+    payload: { phone: string; message: string; reply_message_id?: string }
+  ): Promise<unknown>;
+  sendImage(
+    deviceId: string,
+    payload: { phone: string; caption?: string; file: Buffer; filename: string; mimetype: string }
+  ): Promise<unknown>;
+  sendFile(
+    deviceId: string,
+    payload: { phone: string; caption?: string; file: Buffer; filename: string; mimetype: string }
+  ): Promise<unknown>;
+  reactMessage(
+    deviceId: string,
+    messageId: string,
+    payload: { phone: string; emoji: string }
+  ): Promise<unknown>;
+  revokeMessage(deviceId: string, messageId: string, payload: { phone: string }): Promise<unknown>;
+  markMessageRead(
+    deviceId: string,
+    messageId: string,
+    payload: { phone: string }
+  ): Promise<unknown>;
+  getContacts(deviceId: string): Promise<unknown>;
+  getGroups(deviceId: string): Promise<unknown>;
+  getNewsletters(deviceId: string): Promise<unknown>;
+  getAvatar(deviceId: string, phone: string): Promise<unknown>;
+  checkUserOnWhatsApp(deviceId: string, phone: string): Promise<{ is_on_whatsapp: boolean }>;
+  sendChatPresence(deviceId: string, phone: string, action: 'start' | 'stop'): Promise<unknown>;
+  downloadMessageMedia(
+    deviceId: string,
+    messageId: string,
+    phone: string
+  ): Promise<GowaDownloadedMedia>;
+  fetchMedia(mediaUrl: string): Promise<GowaMediaResult>;
+}
+
+export function isAllowedMediaUrl(rawUrl: string, gowaBaseUrl: string): boolean {
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+      return false;
+    }
+    const gowaOrigin = new URL(gowaBaseUrl);
+    if (parsed.origin === gowaOrigin.origin) {
+      return true;
+    }
+    const host = parsed.hostname.toLowerCase();
+    return host === 'pps.whatsapp.net' || host.endsWith('.whatsapp.net');
+  } catch {
+    return false;
+  }
+}
+
+export function createGowaClient(config: GowaClientConfig): GowaClient {
+  const baseUrl = config.baseUrl.replace(/\/+$/, '');
+  const authHeader =
+    config.username && config.password
+      ? `Basic ${Buffer.from(`${config.username}:${config.password}`).toString('base64')}`
+      : '';
+
+  const avatarCache = new Map<string, { expiresAt: number; data: unknown }>();
+  const mediaDownloadCache = new Map<string, { expiresAt: number; data: GowaDownloadedMedia }>();
+
+  async function requestJson(
+    endpoint: string,
+    options: {
+      method?: string;
+      deviceId?: string;
+      body?: unknown;
+      formData?: FormData;
+    } = {}
+  ): Promise<unknown> {
+    const headers: Record<string, string> = {};
+    if (authHeader) {
+      headers.Authorization = authHeader;
+    }
+    if (options.deviceId) {
+      headers['X-Device-Id'] = options.deviceId;
+    }
+
+    let bodyInit: FormData | string | undefined;
+    if (options.formData) {
+      bodyInit = options.formData;
+    } else if (options.body !== undefined) {
+      headers['Content-Type'] = 'application/json';
+      bodyInit = JSON.stringify(options.body);
+    }
+
+    let response: Response;
+    try {
+      response = await fetch(`${baseUrl}${endpoint}`, {
+        method: options.method ?? 'GET',
+        headers,
+        body: bodyInit,
+      });
+    } catch {
+      throw new GowaApiError('Failed to reach GOWA server', 502);
+    }
+
+    const text = await response.text();
+    let parsed: Record<string, unknown> = {};
+    if (text) {
+      try {
+        parsed = JSON.parse(text) as Record<string, unknown>;
+      } catch {
+        parsed = { message: text };
+      }
+    }
+
+    if (!response.ok) {
+      const errMsg =
+        typeof parsed.message === 'string' && parsed.message.length > 0
+          ? parsed.message
+          : `GOWA upstream error (${response.status})`;
+      throw new GowaApiError(errMsg, response.status);
+    }
+
+    return 'results' in parsed ? parsed.results : parsed;
+  }
+
+  return {
+    baseUrl,
+
+    async listDevices(): Promise<unknown> {
+      return requestJson('/devices');
+    },
+
+    async createDevice(deviceId: string): Promise<unknown> {
+      return requestJson('/devices', {
+        method: 'POST',
+        body: { device_id: deviceId },
+      });
+    },
+
+    async deleteDevice(deviceId: string): Promise<unknown> {
+      return requestJson(`/devices/${encodeURIComponent(deviceId)}`, {
+        method: 'DELETE',
+      });
+    },
+
+    async getDeviceStatus(deviceId: string): Promise<unknown> {
+      return requestJson(`/devices/${encodeURIComponent(deviceId)}/status`, {
+        deviceId,
+      });
+    },
+
+    async getLoginQr(deviceId: string): Promise<unknown> {
+      return requestJson('/app/login', { deviceId });
+    },
+
+    async logoutDevice(deviceId: string): Promise<unknown> {
+      return requestJson('/app/logout', { deviceId });
+    },
+
+    async reconnectDevice(deviceId: string): Promise<unknown> {
+      return requestJson('/app/reconnect', { deviceId });
+    },
+
+    async getChats(deviceId, params): Promise<unknown> {
+      const qs = new URLSearchParams();
+      qs.set('limit', String(params.limit ?? 50));
+      qs.set('offset', String(params.offset ?? 0));
+      if (params.search) qs.set('search', params.search);
+      if (params.archived !== undefined) qs.set('archived', String(params.archived));
+      return requestJson(`/chats?${qs.toString()}`, { deviceId });
+    },
+
+    async getChatMessages(deviceId, chatJid, params): Promise<unknown> {
+      const qs = new URLSearchParams();
+      qs.set('limit', String(params.limit ?? 50));
+      qs.set('offset', String(params.offset ?? 0));
+      if (params.search) qs.set('search', params.search);
+      return requestJson(`/chat/${encodeURIComponent(chatJid)}/messages?${qs.toString()}`, {
+        deviceId,
+      });
+    },
+
+    async sendMessage(deviceId, payload): Promise<unknown> {
+      return requestJson('/send/message', {
+        method: 'POST',
+        deviceId,
+        body: payload,
+      });
+    },
+
+    async sendImage(deviceId, payload): Promise<unknown> {
+      const form = new FormData();
+      form.append('phone', payload.phone);
+      if (payload.caption) form.append('caption', payload.caption);
+      const blob = new Blob([new Uint8Array(payload.file)], { type: payload.mimetype });
+      form.append('image', blob, payload.filename);
+      return requestJson('/send/image', {
+        method: 'POST',
+        deviceId,
+        formData: form,
+      });
+    },
+
+    async sendFile(deviceId, payload): Promise<unknown> {
+      const form = new FormData();
+      form.append('phone', payload.phone);
+      if (payload.caption) form.append('caption', payload.caption);
+      const blob = new Blob([new Uint8Array(payload.file)], { type: payload.mimetype });
+      form.append('file', blob, payload.filename);
+      return requestJson('/send/file', {
+        method: 'POST',
+        deviceId,
+        formData: form,
+      });
+    },
+
+    async reactMessage(deviceId, messageId, payload): Promise<unknown> {
+      return requestJson(`/message/${encodeURIComponent(messageId)}/react`, {
+        method: 'POST',
+        deviceId,
+        body: payload,
+      });
+    },
+
+    async revokeMessage(deviceId, messageId, payload): Promise<unknown> {
+      return requestJson(`/message/${encodeURIComponent(messageId)}/revoke`, {
+        method: 'POST',
+        deviceId,
+        body: payload,
+      });
+    },
+
+    async markMessageRead(deviceId, messageId, payload): Promise<unknown> {
+      return requestJson(`/message/${encodeURIComponent(messageId)}/read`, {
+        method: 'POST',
+        deviceId,
+        body: payload,
+      });
+    },
+
+    async getContacts(deviceId): Promise<unknown> {
+      return requestJson('/user/my/contacts', { deviceId });
+    },
+
+    async getGroups(deviceId): Promise<unknown> {
+      return requestJson('/user/my/groups', { deviceId });
+    },
+
+    async getNewsletters(deviceId): Promise<unknown> {
+      return requestJson('/user/my/newsletters', { deviceId });
+    },
+
+    async getAvatar(deviceId, phone): Promise<unknown> {
+      const key = `${deviceId}:${phone}`;
+      const cached = avatarCache.get(key);
+      if (cached && cached.expiresAt > Date.now()) {
+        return cached.data;
+      }
+      const data = await requestJson(`/user/avatar?phone=${encodeURIComponent(phone)}`, {
+        deviceId,
+      });
+      avatarCache.set(key, { expiresAt: Date.now() + 10 * 60 * 1000, data });
+      return data;
+    },
+
+    async checkUserOnWhatsApp(deviceId, phone): Promise<{ is_on_whatsapp: boolean }> {
+      const cleaned = phone.replace(/@.+$/, '').replace(/[^\d]/g, '');
+      const data = (await requestJson(`/user/check?phone=${encodeURIComponent(cleaned)}`, {
+        deviceId,
+      })) as { is_on_whatsapp?: boolean };
+      return { is_on_whatsapp: Boolean(data?.is_on_whatsapp) };
+    },
+
+    async sendChatPresence(deviceId, phone, action): Promise<unknown> {
+      return requestJson('/send/chat-presence', {
+        method: 'POST',
+        deviceId,
+        body: { phone, action },
+      });
+    },
+
+    async downloadMessageMedia(deviceId, messageId, phone): Promise<GowaDownloadedMedia> {
+      const key = `${deviceId}:${phone}:${messageId}`;
+      const cached = mediaDownloadCache.get(key);
+      if (cached && cached.expiresAt > Date.now()) {
+        return cached.data;
+      }
+      const data = (await requestJson(
+        `/message/${encodeURIComponent(messageId)}/download?phone=${encodeURIComponent(phone)}`,
+        { deviceId }
+      )) as GowaDownloadedMedia;
+      if (data && (data.file_url || data.file_path)) {
+        mediaDownloadCache.set(key, { expiresAt: Date.now() + 30 * 60 * 1000, data });
+      }
+      return data;
+    },
+
+    async fetchMedia(mediaUrl: string): Promise<GowaMediaResult> {
+      const resolvedUrl = mediaUrl.startsWith('/') ? `${baseUrl}${mediaUrl}` : mediaUrl;
+      if (!isAllowedMediaUrl(resolvedUrl, baseUrl)) {
+        throw new GowaApiError('Media URL host is not allowed', 400);
+      }
+
+      const headers: Record<string, string> = {};
+      if (new URL(resolvedUrl).origin === new URL(baseUrl).origin && authHeader) {
+        headers.Authorization = authHeader;
+      }
+
+      const res = await fetch(resolvedUrl, { headers });
+      if (!res.ok) {
+        throw new GowaApiError(`Failed to fetch media (${res.status})`, res.status);
+      }
+      const contentType = res.headers.get('content-type') || 'application/octet-stream';
+      const arrayBuf = await res.arrayBuffer();
+      return { contentType, buffer: Buffer.from(arrayBuf) };
+    },
+  };
+}

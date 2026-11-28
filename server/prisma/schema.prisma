@@ -1,0 +1,265 @@
+generator client {
+  provider      = "prisma-client-js"
+  binaryTargets = ["native", "windows"]
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum UserRole {
+  ADMIN
+  USER
+}
+
+model User {
+  id           String             @id @default(cuid())
+  username     String             @unique
+  email        String             @unique
+  name         String
+  passwordHash String             @map("password_hash")
+  role         UserRole           @default(USER)
+  isActive     Boolean            @default(true) @map("is_active")
+  createdAt    DateTime           @default(now()) @map("created_at")
+  updatedAt    DateTime           @updatedAt @map("updated_at")
+  deviceAccess    UserDeviceAccess[]
+  messageLogs     MessageLog[]
+  chatPreferences ChatPreference[]
+
+  @@map("users")
+}
+
+model Device {
+  id           String             @id @default(cuid())
+  gowaDeviceId String             @unique @map("gowa_device_id")
+  label        String
+  phoneJid     String?            @map("phone_jid")
+  createdAt    DateTime           @default(now()) @map("created_at")
+  updatedAt    DateTime           @updatedAt @map("updated_at")
+  userAccess      UserDeviceAccess[]
+  messageLogs     MessageLog[]
+  chatPreferences ChatPreference[]
+  savedContacts   SavedContact[]
+  contactLabels   ContactLabel[]
+  chatTemplates   ChatTemplate[]
+  broadcasts      BroadcastCampaign[]
+  blacklists      BroadcastBlacklist[]
+
+  @@map("devices")
+}
+
+model UserDeviceAccess {
+  id        String   @id @default(cuid())
+  userId    String   @map("user_id")
+  deviceId  String   @map("device_id")
+  canSend   Boolean  @default(true) @map("can_send")
+  createdAt DateTime @default(now()) @map("created_at")
+
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  device Device @relation(fields: [deviceId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, deviceId])
+  @@map("user_device_access")
+}
+
+model MessageLog {
+  id            String   @id @default(cuid())
+  userId        String   @map("user_id")
+  deviceId      String   @map("device_id")
+  chatJid       String   @map("chat_jid")
+  gowaMessageId String?  @map("gowa_message_id")
+  messageType   String   @default("text") @map("message_type")
+  createdAt     DateTime @default(now()) @map("created_at")
+
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  device Device @relation(fields: [deviceId], references: [id], onDelete: Cascade)
+
+  @@index([deviceId, chatJid])
+  @@map("message_logs")
+}
+
+model ChatPreference {
+  id           String    @id @default(cuid())
+  userId       String    @map("user_id")
+  deviceId     String    @map("device_id")
+  chatJid      String    @map("chat_jid")
+  isPinned     Boolean   @default(false) @map("is_pinned")
+  pinnedAt     DateTime? @map("pinned_at")
+  isArchived   Boolean   @default(false) @map("is_archived")
+  markedUnread Boolean   @default(false) @map("marked_unread")
+  lastReadAt   DateTime? @map("last_read_at")
+  updatedAt    DateTime  @updatedAt @map("updated_at")
+
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  device Device @relation(fields: [deviceId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, deviceId, chatJid])
+  @@index([userId, deviceId])
+  @@map("chat_preferences")
+}
+
+model SavedContact {
+  id        String   @id @default(cuid())
+  deviceId  String   @map("device_id")
+  jid       String
+  name      String
+  notes     String?
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  device Device              @relation(fields: [deviceId], references: [id], onDelete: Cascade)
+  labels SavedContactLabel[]
+
+  @@unique([deviceId, jid])
+  @@index([deviceId])
+  @@map("saved_contacts")
+}
+
+model ContactLabel {
+  id        String              @id @default(cuid())
+  deviceId  String              @map("device_id")
+  name      String
+  color     String              @default("#1d4ed8")
+  createdAt DateTime            @default(now()) @map("created_at")
+
+  device   Device              @relation(fields: [deviceId], references: [id], onDelete: Cascade)
+  contacts SavedContactLabel[]
+
+  @@unique([deviceId, name])
+  @@index([deviceId])
+  @@map("contact_labels")
+}
+
+model SavedContactLabel {
+  id        String   @id @default(cuid())
+  contactId String   @map("contact_id")
+  labelId   String   @map("label_id")
+  createdAt DateTime @default(now()) @map("created_at")
+
+  contact SavedContact @relation(fields: [contactId], references: [id], onDelete: Cascade)
+  label   ContactLabel @relation(fields: [labelId], references: [id], onDelete: Cascade)
+
+  @@unique([contactId, labelId])
+  @@map("saved_contact_labels")
+}
+
+model ChatTemplate {
+  id              String   @id @default(cuid())
+  deviceId        String   @map("device_id")
+  createdByUserId String   @map("created_by_user_id")
+  title           String
+  category        String   @default("Umum")
+  content         String
+  createdAt       DateTime @default(now()) @map("created_at")
+  updatedAt       DateTime @updatedAt @map("updated_at")
+
+  device Device @relation(fields: [deviceId], references: [id], onDelete: Cascade)
+
+  @@index([deviceId])
+  @@map("chat_templates")
+}
+
+model BroadcastCampaign {
+  id                 String               @id @default(cuid())
+  deviceId           String               @map("device_id")
+  createdByUserId    String               @map("created_by_user_id")
+  name               String
+  message            String
+  status             String               @default("PENDING")
+  minDelaySec        Int                  @default(4) @map("min_delay_sec")
+  maxDelaySec        Int                  @default(9) @map("max_delay_sec")
+  batchSize          Int                  @default(15) @map("batch_size")
+  batchPauseSec      Int                  @default(45) @map("batch_pause_sec")
+  useInvisibleChars  Boolean              @default(true) @map("use_invisible_chars")
+  useSpintax         Boolean              @default(true) @map("use_spintax")
+  appendUniqueSuffix Boolean              @default(false) @map("append_unique_suffix")
+  validateNumber     Boolean              @default(true) @map("validate_number")
+  simulateTyping     Boolean              @default(true) @map("simulate_typing")
+  dailyLimit         Int                  @default(150) @map("daily_limit")
+  enforceQuietHours  Boolean              @default(false) @map("enforce_quiet_hours")
+  activeStartHour    Int                  @default(8) @map("active_start_hour")
+  activeEndHour      Int                  @default(20) @map("active_end_hour")
+  cooldownHours      Int                  @default(24) @map("cooldown_hours")
+  shuffleRecipients  Boolean              @default(true) @map("shuffle_recipients")
+  totalCount         Int                  @default(0) @map("total_count")
+  sentCount          Int                  @default(0) @map("sent_count")
+  failedCount        Int                  @default(0) @map("failed_count")
+  skippedCount       Int                  @default(0) @map("skipped_count")
+  createdAt          DateTime             @default(now()) @map("created_at")
+  updatedAt          DateTime             @updatedAt @map("updated_at")
+  completedAt        DateTime?            @map("completed_at")
+
+  device     Device               @relation(fields: [deviceId], references: [id], onDelete: Cascade)
+  recipients BroadcastRecipient[]
+
+  @@index([deviceId])
+  @@map("broadcast_campaigns")
+}
+
+model BroadcastRecipient {
+  id              String    @id @default(cuid())
+  campaignId      String    @map("campaign_id")
+  jid             String
+  name            String
+  status          String    @default("PENDING")
+  renderedMessage String?   @map("rendered_message")
+  errorMessage    String?   @map("error_message")
+  sentAt          DateTime? @map("sent_at")
+
+  campaign BroadcastCampaign @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+
+  @@index([campaignId])
+  @@map("broadcast_recipients")
+}
+
+model BroadcastBlacklist {
+  id        String   @id @default(cuid())
+  deviceId  String   @map("device_id")
+  jid       String
+  reason    String?
+  createdAt DateTime @default(now()) @map("created_at")
+
+  device Device @relation(fields: [deviceId], references: [id], onDelete: Cascade)
+
+  @@unique([deviceId, jid])
+  @@index([deviceId])
+  @@map("broadcast_blacklists")
+}
+
+model AiCliConfig {
+  id                     String   @id @default(cuid())
+  name                   String
+  preset                 String   @default("claude")
+  connectionType         String   @default("local") @map("connection_type")
+  command                String
+  argsJson               String   @default("[]") @map("args_json")
+  systemPrompt           String   @default("") @map("system_prompt")
+  useKnowledgeBase       Boolean  @default(false) @map("use_knowledge_base")
+  knowledgeBase          String   @default("") @map("knowledge_base")
+  sshHost                String?  @map("ssh_host")
+  sshPort                Int      @default(22) @map("ssh_port")
+  sshUsername            String?  @map("ssh_username")
+  sshAuthType            String   @default("password") @map("ssh_auth_type")
+  sshSecretEncrypted     String   @default("") @map("ssh_secret_encrypted")
+  sshPassphraseEncrypted String   @default("") @map("ssh_passphrase_encrypted")
+  timeoutSec             Int      @default(45) @map("timeout_sec")
+  isActive               Boolean  @default(false) @map("is_active")
+  createdAt              DateTime @default(now()) @map("created_at")
+  updatedAt              DateTime @updatedAt @map("updated_at")
+
+  @@map("ai_cli_configs")
+}
+
+model GowaServer {
+  id                String   @id @default(cuid())
+  name              String
+  baseUrl           String   @map("base_url")
+  usernameEncrypted String   @map("username_encrypted")
+  passwordEncrypted String   @map("password_encrypted")
+  isActive          Boolean  @default(false) @map("is_active")
+  createdAt         DateTime @default(now()) @map("created_at")
+  updatedAt         DateTime @updatedAt @map("updated_at")
+
+  @@map("gowa_servers")
+}

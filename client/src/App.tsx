@@ -1,0 +1,750 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  Inbox,
+  Smartphone,
+  Shield,
+  Sun,
+  Moon,
+  LogOut,
+  Plus,
+  Loader2,
+  Layers,
+  PanelLeftClose,
+  PanelLeftOpen,
+  Wifi,
+  WifiOff,
+  Users,
+  Settings,
+  Server,
+  Megaphone,
+  FileText,
+  Terminal,
+} from 'lucide-react';
+import { api, getStoredToken, setStoredToken } from './lib/api';
+import type {
+  ChatItem,
+  DeviceStatus,
+  MessageItem,
+  SenderAgentMap,
+  UserDevice,
+  UserProfile,
+} from './types/wa';
+import { LoginPage } from './components/LoginPage';
+import { ChatSidebar } from './components/ChatSidebar';
+import { ChatWindow } from './components/ChatWindow';
+import { ContactInspector } from './components/ContactInspector';
+import { DeviceModal } from './components/DeviceModal';
+import { AdminUsersModal } from './components/AdminUsersModal';
+import { NewChatModal } from './components/NewChatModal';
+import { ProfileModal } from './components/ProfileModal';
+import { GowaServersModal } from './components/GowaServersModal';
+import { ContactsCrmModal } from './components/ContactsCrmModal';
+import { TemplatesModal } from './components/TemplatesModal';
+import { BroadcastModal } from './components/BroadcastModal';
+import { AiCliModal } from './components/AiCliModal';
+
+export function App() {
+  const [user, setUser] = useState<UserProfile | null>(null);
+  const [booting, setBooting] = useState(true);
+  const [darkMode, setDarkMode] = useState(false);
+  const [navCollapsed, setNavCollapsed] = useState(false);
+  const [showInspector, setShowInspector] = useState(true);
+
+  const [activeDevice, setActiveDevice] = useState<UserDevice | null>(null);
+  const [deviceStatus, setDeviceStatus] = useState<DeviceStatus | null>(null);
+  const [chats, setChats] = useState<ChatItem[]>([]);
+  const [chatsLoading, setChatsLoading] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+
+  const [selectedChat, setSelectedChat] = useState<ChatItem | null>(null);
+  const [messages, setMessages] = useState<MessageItem[]>([]);
+  const [senderMap, setSenderMap] = useState<SenderAgentMap>({});
+  const [messagesLoading, setMessagesLoading] = useState(false);
+
+  const [showDeviceModal, setShowDeviceModal] = useState(false);
+  const [showAdminModal, setShowAdminModal] = useState(false);
+  const [showNewChatModal, setShowNewChatModal] = useState(false);
+  const [showProfileModal, setShowProfileModal] = useState(false);
+  const [showServersModal, setShowServersModal] = useState(false);
+  const [showCrmModal, setShowCrmModal] = useState(false);
+  const [showTemplatesModal, setShowTemplatesModal] = useState(false);
+  const [showBroadcastModal, setShowBroadcastModal] = useState(false);
+  const [showAiModal, setShowAiModal] = useState(false);
+  const [externalDraft, setExternalDraft] = useState('');
+
+  const prevChatTimesRef = useRef<Map<string, string>>(new Map());
+  const selectedChatJidRef = useRef<string | null>(null);
+  selectedChatJidRef.current = selectedChat?.jid ?? null;
+
+  useEffect(() => {
+    document.documentElement.classList.toggle('dark', darkMode);
+  }, [darkMode]);
+
+  const loadSession = useCallback(async (): Promise<void> => {
+    try {
+      const res = await api.me();
+      setUser(res.user);
+      setActiveDevice((prev) => {
+        if (prev && res.user.devices.some((d) => d.gowaDeviceId === prev.gowaDeviceId)) {
+          return res.user.devices.find((d) => d.gowaDeviceId === prev.gowaDeviceId) ?? null;
+        }
+        return res.user.devices[0] ?? null;
+      });
+    } catch {
+      setUser(null);
+      setActiveDevice(null);
+    } finally {
+      setBooting(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadSession();
+  }, [loadSession]);
+
+  const fetchChatsAndStatus = useCallback(
+    async (silent = false): Promise<void> => {
+      if (!activeDevice) {
+        setChats([]);
+        setDeviceStatus(null);
+        return;
+      }
+      if (!silent) setChatsLoading(true);
+      try {
+        const [chatsRes, statusRes] = await Promise.all([
+          api.getChats(activeDevice.gowaDeviceId, {
+            limit: 80,
+            search: searchQuery.trim() || undefined,
+          }),
+          api.getDeviceStatus(activeDevice.gowaDeviceId).catch(() => null),
+        ]);
+        const incomingChats = chatsRes.results?.data ?? [];
+        const prevMap = prevChatTimesRef.current;
+        const hadBaseline = prevMap.size > 0;
+        const newlyUnreadJids: string[] = [];
+
+        const mergedChats = incomingChats.map((chat) => {
+          const prevTime = prevMap.get(chat.jid);
+          const hasArrivedNew =
+            hadBaseline &&
+            prevTime !== undefined &&
+            chat.last_message_time !== prevTime &&
+            selectedChatJidRef.current !== chat.jid;
+          prevMap.set(chat.jid, chat.last_message_time);
+
+          if (hasArrivedNew) {
+            newlyUnreadJids.push(chat.jid);
+            return {
+              ...chat,
+              is_unread: true,
+              marked_unread: true,
+              unread_count: Math.max(chat.unread_count ?? 0, 1),
+            };
+          }
+          return chat;
+        });
+
+        setChats(mergedChats);
+        if (statusRes) setDeviceStatus(statusRes.results);
+
+        for (const jid of newlyUnreadJids) {
+          void api
+            .updateChatPreferences(activeDevice.gowaDeviceId, jid, { markedUnread: true })
+            .catch(() => undefined);
+        }
+      } catch {
+        // Keep previous state on transient network glitch
+      } finally {
+        if (!silent) setChatsLoading(false);
+      }
+    },
+    [activeDevice, searchQuery]
+  );
+
+  const fetchMessages = useCallback(
+    async (silent = false): Promise<void> => {
+      if (!activeDevice || !selectedChat) {
+        setMessages([]);
+        setSenderMap({});
+        return;
+      }
+      if (!silent) setMessagesLoading(true);
+      try {
+        const res = await api.getMessages(activeDevice.gowaDeviceId, selectedChat.jid, {
+          limit: 80,
+        });
+        setMessages(res.results?.data ?? []);
+        setSenderMap(res.senderMap ?? {});
+      } catch {
+        // Keep previous messages on transient glitch
+      } finally {
+        if (!silent) setMessagesLoading(false);
+      }
+    },
+    [activeDevice, selectedChat]
+  );
+
+  useEffect(() => {
+    void fetchChatsAndStatus(false);
+  }, [fetchChatsAndStatus]);
+
+  useEffect(() => {
+    void fetchMessages(false);
+  }, [fetchMessages]);
+
+  // SSE real-time subscription + smart polling fallback
+  useEffect(() => {
+    if (!activeDevice || !user) return;
+    const token = getStoredToken();
+    const qs = token ? `?token=${encodeURIComponent(token)}` : '';
+    const es = new EventSource(
+      `/api/wa/${encodeURIComponent(activeDevice.gowaDeviceId)}/events${qs}`
+    );
+
+    es.addEventListener('chat_update', () => {
+      void fetchChatsAndStatus(true);
+      void fetchMessages(true);
+    });
+
+    const interval = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        void fetchChatsAndStatus(true);
+        if (selectedChat) void fetchMessages(true);
+      }
+    }, 5000);
+
+    return () => {
+      es.close();
+      window.clearInterval(interval);
+    };
+  }, [activeDevice, user, selectedChat, fetchChatsAndStatus, fetchMessages]);
+
+  async function handleUpdateChatPref(
+    chatJid: string,
+    payload: { isPinned?: boolean; isArchived?: boolean; markedUnread?: boolean; markRead?: boolean }
+  ): Promise<void> {
+    if (!activeDevice) return;
+    setChats((prev) => {
+      const updated = prev.map((c) => {
+        if (c.jid !== chatJid) return c;
+        const nextPinned = payload.isPinned !== undefined ? payload.isPinned : Boolean(c.is_pinned);
+        const nextArchived = payload.isArchived !== undefined ? payload.isArchived : Boolean(c.archived);
+        const nextMarkedUnread = payload.markRead
+          ? false
+          : payload.markedUnread !== undefined
+            ? payload.markedUnread
+            : Boolean(c.marked_unread);
+        const nextIsUnread = payload.markRead
+          ? false
+          : payload.markedUnread !== undefined
+            ? payload.markedUnread
+            : Boolean(c.is_unread);
+        return {
+          ...c,
+          is_pinned: nextPinned,
+          pinned_at:
+            payload.isPinned !== undefined
+              ? payload.isPinned
+                ? new Date().toISOString()
+                : null
+              : c.pinned_at,
+          archived: nextArchived,
+          marked_unread: nextMarkedUnread,
+          is_unread: nextIsUnread,
+          unread_count:
+            payload.markRead || payload.markedUnread === false
+              ? 0
+              : payload.markedUnread
+                ? Math.max(c.unread_count ?? 0, 1)
+                : c.unread_count,
+        };
+      });
+      return updated.sort((a, b) => {
+        if (Boolean(a.is_pinned) !== Boolean(b.is_pinned)) return a.is_pinned ? -1 : 1;
+        if (a.is_pinned && b.is_pinned) {
+          const tA = a.pinned_at ? new Date(a.pinned_at).getTime() : 0;
+          const tB = b.pinned_at ? new Date(b.pinned_at).getTime() : 0;
+          if (tA !== tB) return tB - tA;
+        }
+        return new Date(b.last_message_time).getTime() - new Date(a.last_message_time).getTime();
+      });
+    });
+
+    try {
+      await api.updateChatPreferences(activeDevice.gowaDeviceId, chatJid, payload);
+    } catch {
+      void fetchChatsAndStatus(true);
+    }
+  }
+
+  async function handleSaveContact(
+    jid: string,
+    name: string,
+    notes?: string | null
+  ): Promise<void> {
+    if (!activeDevice) return;
+    await api.saveContact(activeDevice.gowaDeviceId, { jid, name, notes });
+    setChats((prev) =>
+      prev.map((c) =>
+        c.jid === jid
+          ? { ...c, name, is_saved_contact: true, contact_notes: notes ?? null }
+          : c
+      )
+    );
+    setSelectedChat((prev) =>
+      prev && prev.jid === jid
+        ? { ...prev, name, is_saved_contact: true, contact_notes: notes ?? null }
+        : prev
+    );
+  }
+
+  async function handleLogout(): Promise<void> {
+    await api.logout().catch(() => undefined);
+    setStoredToken(null);
+    setUser(null);
+    setActiveDevice(null);
+    setSelectedChat(null);
+    setChats([]);
+    setMessages([]);
+  }
+
+  if (booting) {
+    return (
+      <div className="h-screen flex items-center justify-center bg-[var(--bg-canvas)] text-[var(--text-secondary)] gap-2">
+        <Loader2 className="h-5 w-5 animate-spin text-[var(--primary)]" />
+        <span className="text-sm font-medium">Memuat WAKU...</span>
+      </div>
+    );
+  }
+
+  if (!user) {
+    return (
+      <LoginPage
+        onSuccess={(loggedInUser) => {
+          setUser(loggedInUser);
+          setActiveDevice(loggedInUser.devices[0] ?? null);
+        }}
+      />
+    );
+  }
+
+  const unreadCountTotal = chats.filter(
+    (c) =>
+      c.jid !== 'status@broadcast' &&
+      !c.archived &&
+      (Boolean(c.is_unread) || Boolean(c.marked_unread) || (c.unread_count ?? 0) > 0)
+  ).length;
+
+  const isConnected = Boolean(deviceStatus?.is_connected && deviceStatus?.is_logged_in);
+  const liveSelectedChat = selectedChat
+    ? chats.find((c) => c.jid === selectedChat.jid) ?? selectedChat
+    : null;
+
+  return (
+    <div className="h-screen w-screen overflow-hidden flex flex-col bg-[var(--bg-canvas)] text-[var(--text-primary)]">
+      {/* Enterprise Global Topbar (52px) */}
+      <header className="h-[52px] shrink-0 px-3 sm:px-4 bg-[var(--bg-surface)] border-b border-[var(--border-default)] flex items-center justify-between gap-3">
+        <div className="flex items-center gap-3 min-w-0">
+          <div className="flex items-center gap-2.5">
+            <div className="h-8 w-8 rounded-lg bg-[var(--accent)] text-white flex items-center justify-center shadow-xs shrink-0">
+              <Layers className="h-4 w-4" />
+            </div>
+            <div className="hidden sm:block leading-tight">
+              <div className="text-sm font-semibold tracking-tight">WAKU</div>
+              <div className="text-[11px] text-[var(--text-muted)]">Enterprise Inbox</div>
+            </div>
+          </div>
+
+          <div className="h-5 w-px bg-[var(--border-default)] hidden sm:block" />
+
+          {/* Device Switcher & Status Pill */}
+          {activeDevice ? (
+            <div className="flex items-center gap-2 min-w-0">
+              {user.devices.length > 1 ? (
+                <select
+                  value={activeDevice.gowaDeviceId}
+                  onChange={(e) => {
+                    const found = user.devices.find((d) => d.gowaDeviceId === e.target.value);
+                    if (found) {
+                      setActiveDevice(found);
+                      setSelectedChat(null);
+                      prevChatTimesRef.current.clear();
+                    }
+                  }}
+                  className="rounded-md bg-[var(--bg-subtle)] border border-[var(--border-default)] px-2.5 py-1 text-xs font-medium outline-none focus:border-[var(--primary)] max-w-[160px] truncate"
+                >
+                  {user.devices.map((d) => (
+                    <option key={d.id} value={d.gowaDeviceId}>
+                      {d.label}
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <span className="text-xs font-medium px-2.5 py-1 rounded-md bg-[var(--bg-subtle)] border border-[var(--border-default)] truncate max-w-[140px]">
+                  {activeDevice.label}
+                </span>
+              )}
+
+              <button
+                type="button"
+                onClick={() => setShowDeviceModal(true)}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-medium border transition cursor-pointer ${
+                  isConnected
+                    ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-600 dark:text-emerald-400'
+                    : 'bg-amber-500/10 border-amber-500/30 text-amber-600 dark:text-amber-400'
+                }`}
+              >
+                {isConnected ? <Wifi className="h-3 w-3" /> : <WifiOff className="h-3 w-3" />}
+                <span className="hidden md:inline">{isConnected ? 'Terhubung' : 'Offline'}</span>
+              </button>
+            </div>
+          ) : null}
+        </div>
+
+        <div className="flex items-center gap-2">
+          {activeDevice && (
+            <button
+              type="button"
+              onClick={() => setShowNewChatModal(true)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white text-xs font-medium transition cursor-pointer shadow-xs"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">Chat Baru</span>
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={() => setDarkMode((d) => !d)}
+            aria-label={darkMode ? 'Beralih ke Mode Terang' : 'Beralih ke Mode Gelap'}
+            title={darkMode ? 'Mode Terang' : 'Mode Gelap'}
+            className="p-2 rounded-md border border-[var(--border-default)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] transition cursor-pointer"
+          >
+            {darkMode ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setShowProfileModal(true)}
+            title="Pengaturan Akun & Sandi"
+            className="flex items-center gap-2 pl-2 border-l border-[var(--border-default)] hover:opacity-85 transition cursor-pointer text-left"
+          >
+            <div className="h-7 w-7 rounded-md bg-[var(--primary)] text-white font-semibold text-xs flex items-center justify-center select-none">
+              {user.name.slice(0, 2).toUpperCase()}
+            </div>
+            <div className="hidden md:block leading-tight">
+              <div className="text-xs font-medium max-w-[110px] truncate">{user.name}</div>
+              <div className="text-[10px] text-[var(--text-muted)] uppercase">{user.role}</div>
+            </div>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => void handleLogout()}
+            aria-label="Keluar"
+            title="Keluar"
+            className="p-2 rounded-md text-[var(--text-muted)] hover:bg-rose-500/10 hover:text-rose-500 transition cursor-pointer"
+          >
+            <LogOut className="h-4 w-4" />
+          </button>
+        </div>
+      </header>
+
+      {/* Main Enterprise Shell */}
+      <div className="flex-1 flex min-h-0 overflow-hidden">
+        {/* Collapsible Left Navigation Sidebar */}
+        <nav
+          className={`hidden md:flex shrink-0 flex-col justify-between bg-[var(--bg-surface)] border-r border-[var(--border-default)] py-3 transition-all duration-150 ${
+            navCollapsed ? 'w-[58px] px-2' : 'w-[208px] px-3'
+          }`}
+        >
+          <div className="space-y-4">
+            <div className="space-y-1">
+              {!navCollapsed && (
+                <div className="px-2 text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)] mb-1">
+                  Workspace
+                </div>
+              )}
+              <button
+                type="button"
+                onClick={() => setSelectedChat(null)}
+                title="Kotak Masuk"
+                className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-md text-xs font-medium bg-[var(--primary-soft)] text-[var(--primary)] border border-[var(--primary-border)] cursor-pointer ${
+                  navCollapsed ? 'justify-center' : 'justify-between'
+                }`}
+              >
+                <span className="flex items-center gap-2.5">
+                  <Inbox className="h-4 w-4 shrink-0" />
+                  {!navCollapsed && <span>Kotak Masuk</span>}
+                </span>
+                {!navCollapsed && unreadCountTotal > 0 && (
+                  <span className="px-1.5 py-0.5 rounded-full bg-[#10b981] text-white text-[10px] font-semibold tabular-nums shadow-[0_0_6px_rgba(16,185,129,0.7)]">
+                    {unreadCountTotal}
+                  </span>
+                )}
+              </button>
+
+              {activeDevice && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => setShowCrmModal(true)}
+                    title="Kontak & Label"
+                    className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-md text-xs font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition cursor-pointer ${
+                      navCollapsed ? 'justify-center' : ''
+                    }`}
+                  >
+                    <Users className="h-4 w-4 shrink-0" />
+                    {!navCollapsed && <span>Kontak & Label</span>}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setShowBroadcastModal(true)}
+                    title="Broadcast Anti-Banned"
+                    className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-md text-xs font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition cursor-pointer ${
+                      navCollapsed ? 'justify-center' : ''
+                    }`}
+                  >
+                    <Megaphone className="h-4 w-4 shrink-0 text-[var(--accent)]" />
+                    {!navCollapsed && <span>Broadcast</span>}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setShowTemplatesModal(true)}
+                    title="Template Chat"
+                    className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-md text-xs font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition cursor-pointer ${
+                      navCollapsed ? 'justify-center' : ''
+                    }`}
+                  >
+                    <FileText className="h-4 w-4 shrink-0" />
+                    {!navCollapsed && <span>Template Chat</span>}
+                  </button>
+                </>
+              )}
+            </div>
+
+            <div className="space-y-1">
+              {!navCollapsed && (
+                <div className="px-2 text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)] mb-1">
+                  Operasional
+                </div>
+              )}
+              <button
+                type="button"
+                onClick={() => setShowAiModal(true)}
+                title="AI Terminal (CLI)"
+                className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-md text-xs font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition cursor-pointer ${
+                  navCollapsed ? 'justify-center' : ''
+                }`}
+              >
+                <Terminal className="h-4 w-4 shrink-0 text-[var(--primary)]" />
+                {!navCollapsed && <span>AI Terminal</span>}
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowDeviceModal(true)}
+                title="Perangkat GOWA"
+                className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-md text-xs font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition cursor-pointer ${
+                  navCollapsed ? 'justify-center' : ''
+                }`}
+              >
+                <Smartphone className="h-4 w-4 shrink-0" />
+                {!navCollapsed && <span>Perangkat & QR</span>}
+              </button>
+
+              {user.role === 'ADMIN' && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => setShowServersModal(true)}
+                    title="Server GOWA"
+                    className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-md text-xs font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition cursor-pointer ${
+                      navCollapsed ? 'justify-center' : ''
+                    }`}
+                  >
+                    <Server className="h-4 w-4 shrink-0" />
+                    {!navCollapsed && <span>Server GOWA</span>}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setShowAdminModal(true)}
+                    title="Tim & Hak Akses"
+                    className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-md text-xs font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition cursor-pointer ${
+                      navCollapsed ? 'justify-center' : ''
+                    }`}
+                  >
+                    <Shield className="h-4 w-4 shrink-0" />
+                    {!navCollapsed && <span>Tim & Hak Akses</span>}
+                  </button>
+                </>
+              )}
+
+              <button
+                type="button"
+                onClick={() => setShowProfileModal(true)}
+                title="Pengaturan Akun"
+                className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-md text-xs font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition cursor-pointer ${
+                  navCollapsed ? 'justify-center' : ''
+                }`}
+              >
+                <Settings className="h-4 w-4 shrink-0" />
+                {!navCollapsed && <span>Pengaturan Akun</span>}
+              </button>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setNavCollapsed((c) => !c)}
+            title={navCollapsed ? 'Perluas sidebar' : 'Ciutkan sidebar'}
+            className={`w-full flex items-center gap-2 px-2.5 py-2 rounded-md text-xs text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition cursor-pointer ${
+              navCollapsed ? 'justify-center' : ''
+            }`}
+          >
+            {navCollapsed ? (
+              <PanelLeftOpen className="h-4 w-4" />
+            ) : (
+              <>
+                <PanelLeftClose className="h-4 w-4" />
+                <span>Ciutkan menu</span>
+              </>
+            )}
+          </button>
+        </nav>
+
+        {/* Conversation List + Thread + Right Inspector */}
+        <div className="flex-1 flex min-w-0 h-full">
+          <div className={`${liveSelectedChat ? 'hidden md:flex' : 'flex'} w-full md:w-auto h-full`}>
+            <ChatSidebar
+              activeDevice={activeDevice}
+              chats={chats}
+              loading={chatsLoading}
+              selectedChatJid={liveSelectedChat?.jid ?? null}
+              onSelectChat={(chat) => {
+                setSelectedChat(chat);
+                void handleUpdateChatPref(chat.jid, { markRead: true, markedUnread: false });
+              }}
+              onCloseChat={() => setSelectedChat(null)}
+              onUpdateChatPref={(jid, payload) => void handleUpdateChatPref(jid, payload)}
+              searchQuery={searchQuery}
+              onSearchChange={setSearchQuery}
+              onRefresh={() => void fetchChatsAndStatus(false)}
+            />
+          </div>
+
+          <div className={`${liveSelectedChat ? 'flex' : 'hidden md:flex'} flex-1 min-w-0 h-full`}>
+            <ChatWindow
+              activeDevice={activeDevice}
+              chat={liveSelectedChat}
+              messages={messages}
+              senderMap={senderMap}
+              loading={messagesLoading}
+              showInspector={showInspector}
+              onToggleInspector={() => setShowInspector((v) => !v)}
+              onSaveContact={handleSaveContact}
+              onOpenTemplates={() => setShowTemplatesModal(true)}
+              externalDraft={externalDraft}
+              onConsumeExternalDraft={() => setExternalDraft('')}
+              onRefreshMessages={() => void fetchMessages(false)}
+              onMessageSent={() => {
+                void fetchMessages(true);
+                void fetchChatsAndStatus(true);
+              }}
+              onBackMobile={() => setSelectedChat(null)}
+            />
+
+            {showInspector && activeDevice && liveSelectedChat && (
+              <ContactInspector
+                activeDevice={activeDevice}
+                chat={liveSelectedChat}
+                messages={messages}
+                senderMap={senderMap}
+                onClose={() => setShowInspector(false)}
+                onSaveContact={handleSaveContact}
+                onUpdateChatPref={(jid, payload) => void handleUpdateChatPref(jid, payload)}
+              />
+            )}
+          </div>
+        </div>
+      </div>
+
+      {/* Modals */}
+      {showDeviceModal && (
+        <DeviceModal
+          device={activeDevice}
+          isAdmin={user.role === 'ADMIN'}
+          onClose={() => setShowDeviceModal(false)}
+          onDevicesChanged={() => void loadSession()}
+        />
+      )}
+
+      {showAdminModal && user.role === 'ADMIN' && (
+        <AdminUsersModal
+          currentUserId={user.id}
+          onClose={() => setShowAdminModal(false)}
+          onChanged={() => void loadSession()}
+        />
+      )}
+
+      {showNewChatModal && activeDevice && (
+        <NewChatModal
+          deviceId={activeDevice.gowaDeviceId}
+          onClose={() => setShowNewChatModal(false)}
+          onStartChat={(chat) => setSelectedChat(chat)}
+        />
+      )}
+
+      {showProfileModal && (
+        <ProfileModal
+          user={user}
+          onClose={() => setShowProfileModal(false)}
+          onUpdated={(updatedUser) => setUser(updatedUser)}
+        />
+      )}
+
+      {showServersModal && user.role === 'ADMIN' && (
+        <GowaServersModal
+          onClose={() => setShowServersModal(false)}
+          onChanged={() => {
+            void loadSession();
+            void fetchChatsAndStatus(false);
+          }}
+        />
+      )}
+
+      {showCrmModal && activeDevice && (
+        <ContactsCrmModal
+          deviceId={activeDevice.gowaDeviceId}
+          onClose={() => setShowCrmModal(false)}
+          onStartChat={(chat) => setSelectedChat(chat)}
+          onContactsChanged={() => void fetchChatsAndStatus(true)}
+        />
+      )}
+
+      {showTemplatesModal && activeDevice && (
+        <TemplatesModal
+          deviceId={activeDevice.gowaDeviceId}
+          onClose={() => setShowTemplatesModal(false)}
+          onUseTemplate={liveSelectedChat ? (content) => setExternalDraft(content) : undefined}
+        />
+      )}
+
+      {showBroadcastModal && activeDevice && (
+        <BroadcastModal
+          deviceId={activeDevice.gowaDeviceId}
+          canSend={activeDevice.canSend}
+          onClose={() => setShowBroadcastModal(false)}
+        />
+      )}
+
+      {showAiModal && (
+        <AiCliModal isAdmin={user.role === 'ADMIN'} onClose={() => setShowAiModal(false)} />
+      )}
+    </div>
+  );
+}
+
+export default App;

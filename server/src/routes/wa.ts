@@ -1,0 +1,902 @@
+import crypto from 'node:crypto';
+import path from 'node:path';
+import { Router, type Request, type Response } from 'express';
+import multer from 'multer';
+import { z } from 'zod';
+import type { PrismaClient } from '@prisma/client';
+import {
+  createRequireAuth,
+  createRequireDeviceAccess,
+  requireAdmin,
+} from '../middleware/auth.js';
+import { isAllowedMediaUrl, type GowaClient } from '../services/gowaClient.js';
+import type { SseHub } from '../services/sseHub.js';
+
+const upload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 25 * 1024 * 1024 },
+});
+
+const sendMessageSchema = z.object({
+  phone: z.string().trim().min(3),
+  message: z.string().min(1).max(10000),
+  reply_message_id: z.string().trim().optional(),
+});
+
+const reactSchema = z.object({
+  phone: z.string().trim().min(3),
+  emoji: z.string().max(16),
+});
+
+const phoneOnlySchema = z.object({
+  phone: z.string().trim().min(3),
+});
+
+const chatPreferencesSchema = z.object({
+  isPinned: z.boolean().optional(),
+  isArchived: z.boolean().optional(),
+  markedUnread: z.boolean().optional(),
+  markRead: z.boolean().optional(),
+  lastReadAt: z.string().datetime().optional(),
+});
+
+const saveContactSchema = z.object({
+  jid: z.string().trim().min(5).max(120),
+  name: z.string().trim().min(1).max(120),
+  notes: z.string().trim().max(500).optional().nullable(),
+});
+
+function normalizeContactJid(raw: string): string {
+  const trimmed = raw.trim();
+  if (trimmed.includes('@')) return trimmed;
+  const digits = trimmed.replace(/[^\d]/g, '');
+  return digits ? `${digits}@s.whatsapp.net` : trimmed;
+}
+
+function normalizeDisplayName(raw: string): string {
+  const trimmed = raw.replace(/\s+/g, ' ').trim();
+  if (!trimmed) return '';
+  const words = trimmed.split(' ');
+  if (words.length >= 2 && words.length % 2 === 0) {
+    const half = words.length / 2;
+    const firstHalf = words.slice(0, half).join(' ');
+    const secondHalf = words.slice(half).join(' ');
+    if (firstHalf.toLowerCase() === secondHalf.toLowerCase()) {
+      return firstHalf;
+    }
+  }
+  return trimmed;
+}
+
+export function createWaRouter(
+  prisma: PrismaClient,
+  gowa: GowaClient,
+  sseHub: SseHub,
+  jwtSecret: string
+): Router {
+  const router = Router();
+  const requireAuth = createRequireAuth(prisma, jwtSecret);
+  const requireReadAccess = createRequireDeviceAccess(prisma, { requireSend: false });
+  const requireSendAccess = createRequireDeviceAccess(prisma, { requireSend: true });
+
+  const directoryCache = new Map<string, { expiresAt: number; names: Map<string, string> }>();
+
+  async function getNameDirectory(deviceId: string): Promise<Map<string, string>> {
+    const cached = directoryCache.get(deviceId);
+    if (cached && cached.expiresAt > Date.now()) {
+      return cached.names;
+    }
+
+    const names = new Map<string, string>();
+    const [contactsRes, groupsRes, newslettersRes] = await Promise.allSettled([
+      gowa.getContacts(deviceId),
+      gowa.getGroups(deviceId),
+      gowa.getNewsletters ? gowa.getNewsletters(deviceId) : Promise.resolve({ data: [] }),
+    ]);
+
+    if (contactsRes.status === 'fulfilled') {
+      const data = (contactsRes.value as { data?: Array<{ jid?: string; name?: string }> })?.data;
+      if (Array.isArray(data)) {
+        for (const c of data) {
+          if (c.jid && c.name) {
+            const clean = normalizeDisplayName(c.name);
+            if (clean) names.set(c.jid, clean);
+          }
+        }
+      }
+    }
+
+    if (groupsRes.status === 'fulfilled') {
+      const data = (groupsRes.value as { data?: Array<{ JID?: string; jid?: string; Name?: string; name?: string }> })?.data;
+      if (Array.isArray(data)) {
+        for (const g of data) {
+          const jid = g.JID || g.jid;
+          const name = g.Name || g.name;
+          if (jid && name) {
+            const clean = normalizeDisplayName(name);
+            if (clean) names.set(jid, clean);
+          }
+        }
+      }
+    }
+
+    if (newslettersRes.status === 'fulfilled') {
+      const data = (
+        newslettersRes.value as {
+          data?: Array<{
+            id?: string;
+            jid?: string;
+            name?: string;
+            thread_metadata?: { name?: { text?: string } };
+          }>;
+        }
+      )?.data;
+      if (Array.isArray(data)) {
+        for (const n of data) {
+          const jid = n.id || n.jid;
+          const name = n.thread_metadata?.name?.text || n.name;
+          if (jid && name) {
+            const clean = normalizeDisplayName(name);
+            if (clean) names.set(jid, clean);
+          }
+        }
+      }
+    }
+
+    directoryCache.set(deviceId, {
+      expiresAt: Date.now() + 5 * 60 * 1000,
+      names,
+    });
+    return names;
+  }
+
+  router.use(requireAuth);
+
+  router.get('/:deviceId/events', requireReadAccess, (req: Request, res: Response): void => {
+    const deviceId = req.deviceAccess!.gowaDeviceId;
+    res.setHeader('Content-Type', 'text/event-stream');
+    res.setHeader('Cache-Control', 'no-cache');
+    res.setHeader('Connection', 'keep-alive');
+    res.flushHeaders?.();
+
+    const clientId = crypto.randomUUID();
+    sseHub.addClient({ id: clientId, res, deviceId });
+    res.write(`event: connected\ndata: ${JSON.stringify({ deviceId })}\n\n`);
+
+    const keepAlive = setInterval(() => {
+      res.write(': ping\n\n');
+    }, 25000);
+
+    req.on('close', () => {
+      clearInterval(keepAlive);
+      sseHub.removeClient(clientId);
+    });
+  });
+
+  router.get('/:deviceId/status', requireReadAccess, async (req: Request, res: Response): Promise<void> => {
+    const results = await gowa.getDeviceStatus(req.deviceAccess!.gowaDeviceId);
+    res.json({ results });
+  });
+
+  router.get('/:deviceId/login/qr', requireReadAccess, async (req: Request, res: Response): Promise<void> => {
+    const results = await gowa.getLoginQr(req.deviceAccess!.gowaDeviceId);
+    res.json({ results });
+  });
+
+  router.post(
+    '/:deviceId/logout',
+    requireAdmin,
+    requireReadAccess,
+    async (req: Request, res: Response): Promise<void> => {
+      const results = await gowa.logoutDevice(req.deviceAccess!.gowaDeviceId);
+      res.json({ results });
+    }
+  );
+
+  router.post(
+    '/:deviceId/reconnect',
+    requireAdmin,
+    requireReadAccess,
+    async (req: Request, res: Response): Promise<void> => {
+      const results = await gowa.reconnectDevice(req.deviceAccess!.gowaDeviceId);
+      res.json({ results });
+    }
+  );
+
+  router.get('/:deviceId/chats', requireReadAccess, async (req: Request, res: Response): Promise<void> => {
+    const deviceId = req.deviceAccess!.gowaDeviceId;
+    const limit = Math.min(Math.max(Number(req.query.limit) || 50, 1), 100);
+    const offset = Math.max(Number(req.query.offset) || 0, 0);
+    const search = typeof req.query.search === 'string' ? req.query.search.trim() : undefined;
+    const archived =
+      req.query.archived === 'true' ? true : req.query.archived === 'false' ? false : undefined;
+
+    const [rawResults, nameDirectory, prefs, savedContacts] = await Promise.all([
+      gowa.getChats(deviceId, {
+        limit: search ? 100 : limit,
+        offset: search ? 0 : offset,
+        search: undefined,
+        archived,
+      }),
+      getNameDirectory(deviceId),
+      prisma.chatPreference.findMany({
+        where: {
+          userId: req.authUser!.id,
+          deviceId: req.deviceAccess!.deviceDbId,
+        },
+      }),
+      prisma.savedContact.findMany({
+        where: {
+          deviceId: req.deviceAccess!.deviceDbId,
+        },
+      }),
+    ]);
+
+    const prefMap = new Map(prefs.map((p) => [p.chatJid, p]));
+    const savedMap = new Map(savedContacts.map((c) => [c.jid, c]));
+
+    const typed = rawResults as {
+      data?: Array<Record<string, unknown>>;
+      pagination?: { limit: number; offset: number; total: number };
+    };
+
+    const enriched: Array<Record<string, unknown>> = (typed.data ?? []).map((chat) => {
+      const jid = typeof chat.jid === 'string' ? chat.jid : '';
+      const saved = savedMap.get(jid);
+      const resolvedName = saved?.name || nameDirectory.get(jid);
+      const existingName = typeof chat.name === 'string' ? normalizeDisplayName(chat.name) : '';
+      const pref = prefMap.get(jid);
+      const baseUnread = typeof chat.unread_count === 'number' ? chat.unread_count : 0;
+      const lastMsgMs =
+        typeof chat.last_message_time === 'string'
+          ? new Date(chat.last_message_time).getTime()
+          : 0;
+      const hasNewerMessage = Boolean(
+        pref?.lastReadAt && lastMsgMs > 0 && lastMsgMs > pref.lastReadAt.getTime()
+      );
+      const isUnread = Boolean(pref?.markedUnread || baseUnread > 0 || hasNewerMessage);
+
+      return {
+        ...chat,
+        name: resolvedName || existingName,
+        is_saved_contact: Boolean(saved),
+        contact_notes: saved?.notes ?? null,
+        is_pinned: pref ? pref.isPinned : false,
+        pinned_at: pref?.pinnedAt ? pref.pinnedAt.toISOString() : null,
+        archived: pref ? pref.isArchived : Boolean(chat.archived),
+        marked_unread: pref ? pref.markedUnread : false,
+        is_unread: isUnread,
+        unread_count: isUnread ? Math.max(baseUnread, 1) : 0,
+      };
+    });
+
+    enriched.sort((a, b) => {
+      const pinA = Boolean(a.is_pinned);
+      const pinB = Boolean(b.is_pinned);
+      if (pinA !== pinB) return pinA ? -1 : 1;
+      if (pinA && pinB) {
+        const tA = typeof a.pinned_at === 'string' ? new Date(a.pinned_at).getTime() : 0;
+        const tB = typeof b.pinned_at === 'string' ? new Date(b.pinned_at).getTime() : 0;
+        if (tA !== tB) return tB - tA;
+      }
+      const mA = typeof a.last_message_time === 'string' ? new Date(a.last_message_time).getTime() : 0;
+      const mB = typeof b.last_message_time === 'string' ? new Date(b.last_message_time).getTime() : 0;
+      return mB - mA;
+    });
+
+    if (search) {
+      const q = search.toLowerCase();
+      const filtered = enriched.filter((chat) => {
+        const name = typeof chat.name === 'string' ? chat.name.toLowerCase() : '';
+        const jid = typeof chat.jid === 'string' ? chat.jid.toLowerCase() : '';
+        return name.includes(q) || jid.includes(q);
+      });
+      res.json({
+        results: {
+          data: filtered.slice(offset, offset + limit),
+          pagination: { limit, offset, total: filtered.length },
+        },
+      });
+      return;
+    }
+
+    res.json({
+      results: {
+        ...typed,
+        data: enriched,
+      },
+    });
+  });
+
+  router.patch(
+    '/:deviceId/chats/:jid/preferences',
+    requireReadAccess,
+    async (req: Request, res: Response): Promise<void> => {
+      const parsed = chatPreferencesSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: 'Invalid chat preferences payload' });
+        return;
+      }
+
+      const chatJid = String(req.params.jid ?? '').trim();
+      if (!chatJid) {
+        res.status(400).json({ error: 'chatJid is required' });
+        return;
+      }
+
+      const updateData: {
+        isPinned?: boolean;
+        pinnedAt?: Date | null;
+        isArchived?: boolean;
+        markedUnread?: boolean;
+        lastReadAt?: Date | null;
+      } = {};
+
+      if (parsed.data.isPinned !== undefined) {
+        updateData.isPinned = parsed.data.isPinned;
+        updateData.pinnedAt = parsed.data.isPinned ? new Date() : null;
+      }
+      if (parsed.data.isArchived !== undefined) {
+        updateData.isArchived = parsed.data.isArchived;
+      }
+      if (parsed.data.markedUnread !== undefined) {
+        updateData.markedUnread = parsed.data.markedUnread;
+      }
+      if (parsed.data.lastReadAt !== undefined) {
+        updateData.lastReadAt = new Date(parsed.data.lastReadAt);
+      }
+      if (parsed.data.markRead) {
+        updateData.markedUnread = false;
+        updateData.lastReadAt = new Date();
+      }
+
+      const preference = await prisma.chatPreference.upsert({
+        where: {
+          userId_deviceId_chatJid: {
+            userId: req.authUser!.id,
+            deviceId: req.deviceAccess!.deviceDbId,
+            chatJid,
+          },
+        },
+        update: updateData,
+        create: {
+          userId: req.authUser!.id,
+          deviceId: req.deviceAccess!.deviceDbId,
+          chatJid,
+          isPinned: parsed.data.isPinned ?? false,
+          pinnedAt: parsed.data.isPinned ? new Date() : null,
+          isArchived: parsed.data.isArchived ?? false,
+          markedUnread: parsed.data.markRead ? false : (parsed.data.markedUnread ?? false),
+          lastReadAt: parsed.data.markRead
+            ? new Date()
+            : parsed.data.lastReadAt
+              ? new Date(parsed.data.lastReadAt)
+              : null,
+        },
+      });
+
+      res.json({ preference });
+    }
+  );
+
+  router.get(
+    '/:deviceId/chats/:jid/messages',
+    requireReadAccess,
+    async (req: Request, res: Response): Promise<void> => {
+      const deviceId = req.deviceAccess!.gowaDeviceId;
+      const chatJid = String(req.params.jid ?? '');
+      const limit = Math.min(Math.max(Number(req.query.limit) || 50, 1), 100);
+      const offset = Math.max(Number(req.query.offset) || 0, 0);
+      const search = typeof req.query.search === 'string' ? req.query.search : undefined;
+
+      const [rawResults, nameDirectory, logs] = await Promise.all([
+        gowa.getChatMessages(deviceId, chatJid, {
+          limit,
+          offset,
+          search,
+        }),
+        getNameDirectory(deviceId),
+        prisma.messageLog.findMany({
+          where: {
+            deviceId: req.deviceAccess!.deviceDbId,
+            chatJid,
+          },
+          include: {
+            user: { select: { id: true, name: true, username: true } },
+          },
+          orderBy: { createdAt: 'desc' },
+          take: 100,
+        }),
+      ]);
+
+      const typed = rawResults as {
+        data?: Array<Record<string, unknown>>;
+        pagination?: unknown;
+      };
+      const enrichedMessages = (typed.data ?? []).map((msg) => {
+        const senderJid = typeof msg.sender_jid === 'string' ? msg.sender_jid : '';
+        const contactName = nameDirectory.get(senderJid);
+        if (contactName) {
+          return { ...msg, sender_display_name: contactName };
+        }
+        if (typeof msg.sender_display_name === 'string' && msg.sender_display_name) {
+          return { ...msg, sender_display_name: normalizeDisplayName(msg.sender_display_name) };
+        }
+        return msg;
+      });
+
+      const senderMap: Record<string, { name: string; username: string }> = {};
+      for (const log of logs) {
+        if (log.gowaMessageId && log.user) {
+          senderMap[log.gowaMessageId] = {
+            name: log.user.name,
+            username: log.user.username,
+          };
+        }
+      }
+
+      res.json({
+        results: { ...typed, data: enrichedMessages },
+        senderMap,
+      });
+    }
+  );
+
+  router.post(
+    '/:deviceId/send/message',
+    requireSendAccess,
+    async (req: Request, res: Response): Promise<void> => {
+      const parsed = sendMessageSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: 'Invalid message payload' });
+        return;
+      }
+
+      const results = (await gowa.sendMessage(
+        req.deviceAccess!.gowaDeviceId,
+        parsed.data
+      )) as Record<string, unknown>;
+
+      const gowaMessageId =
+        typeof results?.message_id === 'string' ? results.message_id : null;
+
+      await prisma.messageLog.create({
+        data: {
+          userId: req.authUser!.id,
+          deviceId: req.deviceAccess!.deviceDbId,
+          chatJid: parsed.data.phone,
+          gowaMessageId,
+          messageType: 'text',
+        },
+      });
+
+      sseHub.broadcast(req.deviceAccess!.gowaDeviceId, 'chat_update', {
+        chatJid: parsed.data.phone,
+        messageId: gowaMessageId,
+      });
+
+      res.json({ results });
+    }
+  );
+
+  router.post(
+    '/:deviceId/send/image',
+    requireSendAccess,
+    upload.single('image'),
+    async (req: Request, res: Response): Promise<void> => {
+      const phone = typeof req.body.phone === 'string' ? req.body.phone.trim() : '';
+      const caption = typeof req.body.caption === 'string' ? req.body.caption : undefined;
+      if (!phone || !req.file) {
+        res.status(400).json({ error: 'phone and image file are required' });
+        return;
+      }
+
+      const results = (await gowa.sendImage(req.deviceAccess!.gowaDeviceId, {
+        phone,
+        caption,
+        file: req.file.buffer,
+        filename: req.file.originalname || 'image.jpg',
+        mimetype: req.file.mimetype || 'image/jpeg',
+      })) as Record<string, unknown>;
+
+      const gowaMessageId =
+        typeof results?.message_id === 'string' ? results.message_id : null;
+
+      await prisma.messageLog.create({
+        data: {
+          userId: req.authUser!.id,
+          deviceId: req.deviceAccess!.deviceDbId,
+          chatJid: phone,
+          gowaMessageId,
+          messageType: 'image',
+        },
+      });
+
+      sseHub.broadcast(req.deviceAccess!.gowaDeviceId, 'chat_update', {
+        chatJid: phone,
+        messageId: gowaMessageId,
+      });
+
+      res.json({ results });
+    }
+  );
+
+  router.post(
+    '/:deviceId/send/file',
+    requireSendAccess,
+    upload.single('file'),
+    async (req: Request, res: Response): Promise<void> => {
+      const phone = typeof req.body.phone === 'string' ? req.body.phone.trim() : '';
+      const caption = typeof req.body.caption === 'string' ? req.body.caption : undefined;
+      if (!phone || !req.file) {
+        res.status(400).json({ error: 'phone and file are required' });
+        return;
+      }
+
+      const results = (await gowa.sendFile(req.deviceAccess!.gowaDeviceId, {
+        phone,
+        caption,
+        file: req.file.buffer,
+        filename: req.file.originalname || 'document',
+        mimetype: req.file.mimetype || 'application/octet-stream',
+      })) as Record<string, unknown>;
+
+      const gowaMessageId =
+        typeof results?.message_id === 'string' ? results.message_id : null;
+
+      await prisma.messageLog.create({
+        data: {
+          userId: req.authUser!.id,
+          deviceId: req.deviceAccess!.deviceDbId,
+          chatJid: phone,
+          gowaMessageId,
+          messageType: 'file',
+        },
+      });
+
+      sseHub.broadcast(req.deviceAccess!.gowaDeviceId, 'chat_update', {
+        chatJid: phone,
+        messageId: gowaMessageId,
+      });
+
+      res.json({ results });
+    }
+  );
+
+  router.post(
+    '/:deviceId/messages/:messageId/react',
+    requireSendAccess,
+    async (req: Request, res: Response): Promise<void> => {
+      const parsed = reactSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: 'Invalid reaction payload' });
+        return;
+      }
+
+      const results = await gowa.reactMessage(
+        req.deviceAccess!.gowaDeviceId,
+        String(req.params.messageId ?? ''),
+        parsed.data
+      );
+      res.json({ results });
+    }
+  );
+
+  router.post(
+    '/:deviceId/messages/:messageId/revoke',
+    requireSendAccess,
+    async (req: Request, res: Response): Promise<void> => {
+      const parsed = phoneOnlySchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: 'phone is required' });
+        return;
+      }
+
+      const results = await gowa.revokeMessage(
+        req.deviceAccess!.gowaDeviceId,
+        String(req.params.messageId ?? ''),
+        parsed.data
+      );
+      res.json({ results });
+    }
+  );
+
+  router.post(
+    '/:deviceId/messages/:messageId/read',
+    requireReadAccess,
+    async (req: Request, res: Response): Promise<void> => {
+      const parsed = phoneOnlySchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: 'phone is required' });
+        return;
+      }
+
+      const results = await gowa.markMessageRead(
+        req.deviceAccess!.gowaDeviceId,
+        String(req.params.messageId ?? ''),
+        parsed.data
+      );
+      res.json({ results });
+    }
+  );
+
+  router.get(
+    '/:deviceId/contacts',
+    requireReadAccess,
+    async (req: Request, res: Response): Promise<void> => {
+      const [raw, savedContacts] = await Promise.all([
+        gowa.getContacts(req.deviceAccess!.gowaDeviceId) as Promise<{
+          data?: Array<{ jid?: string; name?: string }>;
+        }>,
+        prisma.savedContact.findMany({
+          where: { deviceId: req.deviceAccess!.deviceDbId },
+        }),
+      ]);
+
+      const merged = new Map<string, { jid: string; name: string; saved?: boolean; notes?: string | null }>();
+      for (const c of raw.data ?? []) {
+        if (c.jid) {
+          merged.set(c.jid, {
+            jid: c.jid,
+            name: typeof c.name === 'string' ? normalizeDisplayName(c.name) : '',
+          });
+        }
+      }
+      for (const sc of savedContacts) {
+        merged.set(sc.jid, {
+          jid: sc.jid,
+          name: sc.name,
+          saved: true,
+          notes: sc.notes,
+        });
+      }
+
+      res.json({ results: { ...raw, data: Array.from(merged.values()) } });
+    }
+  );
+
+  router.post(
+    '/:deviceId/contacts',
+    requireReadAccess,
+    async (req: Request, res: Response): Promise<void> => {
+      const parsed = saveContactSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: 'Invalid contact payload' });
+        return;
+      }
+
+      const jid = normalizeContactJid(parsed.data.jid);
+      const contact = await prisma.savedContact.upsert({
+        where: {
+          deviceId_jid: {
+            deviceId: req.deviceAccess!.deviceDbId,
+            jid,
+          },
+        },
+        update: {
+          name: parsed.data.name,
+          notes: parsed.data.notes ?? null,
+        },
+        create: {
+          deviceId: req.deviceAccess!.deviceDbId,
+          jid,
+          name: parsed.data.name,
+          notes: parsed.data.notes ?? null,
+        },
+      });
+
+      directoryCache.delete(req.deviceAccess!.gowaDeviceId);
+      res.status(201).json({ contact });
+    }
+  );
+
+  router.delete(
+    '/:deviceId/contacts/:jid',
+    requireReadAccess,
+    async (req: Request, res: Response): Promise<void> => {
+      const jid = normalizeContactJid(String(req.params.jid ?? ''));
+      await prisma.savedContact.deleteMany({
+        where: {
+          deviceId: req.deviceAccess!.deviceDbId,
+          jid,
+        },
+      });
+      directoryCache.delete(req.deviceAccess!.gowaDeviceId);
+      res.json({ ok: true });
+    }
+  );
+
+  router.get(
+    '/:deviceId/groups',
+    requireReadAccess,
+    async (req: Request, res: Response): Promise<void> => {
+      const results = await gowa.getGroups(req.deviceAccess!.gowaDeviceId);
+      res.json({ results });
+    }
+  );
+
+  router.get(
+    '/:deviceId/avatar',
+    requireReadAccess,
+    async (req: Request, res: Response): Promise<void> => {
+      const phone = typeof req.query.phone === 'string' ? req.query.phone.trim() : '';
+      if (!phone) {
+        res.status(400).json({ error: 'phone query parameter is required' });
+        return;
+      }
+      try {
+        const results = await gowa.getAvatar(req.deviceAccess!.gowaDeviceId, phone);
+        res.json({ results });
+      } catch {
+        res.json({ results: { url: '' } });
+      }
+    }
+  );
+
+const MIME_EXT_MAP: Record<string, string> = {
+  'application/pdf': '.pdf',
+  'image/jpeg': '.jpg',
+  'image/jpg': '.jpg',
+  'image/png': '.png',
+  'image/gif': '.gif',
+  'image/webp': '.webp',
+  'video/mp4': '.mp4',
+  'video/webm': '.webm',
+  'video/3gpp': '.3gp',
+  'audio/ogg': '.ogg',
+  'audio/mpeg': '.mp3',
+  'audio/mp4': '.m4a',
+  'audio/wav': '.wav',
+  'audio/aac': '.aac',
+  'application/msword': '.doc',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document': '.docx',
+  'application/vnd.ms-excel': '.xls',
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': '.xlsx',
+  'application/vnd.ms-powerpoint': '.ppt',
+  'application/vnd.openxmlformats-officedocument.presentationml.presentation': '.pptx',
+  'application/zip': '.zip',
+  'application/x-rar-compressed': '.rar',
+  'application/vnd.rar': '.rar',
+  'application/x-7z-compressed': '.7z',
+  'text/plain': '.txt',
+  'text/csv': '.csv',
+  'application/json': '.json',
+};
+
+function sanitizeFilename(input: string): string {
+  const base = path.posix.basename(input.replace(/\\/g, '/'));
+  return base.replace(/[\r\n"<>|:*?/\x00-\x1f]/g, '_').trim();
+}
+
+function resolveDownloadFilename(
+  requestedName: string,
+  resolvedUrl: string,
+  contentType: string
+): string {
+  const mime = (contentType.split(';')[0] ?? '').trim().toLowerCase();
+  const mimeExt = MIME_EXT_MAP[mime] ?? '';
+
+  let urlBase = '';
+  let urlExt = '';
+  try {
+    const pathname = new URL(resolvedUrl).pathname;
+    urlBase = sanitizeFilename(decodeURIComponent(path.posix.basename(pathname)));
+    urlExt = path.posix.extname(urlBase);
+  } catch {
+    urlBase = '';
+  }
+
+  let name = requestedName ? sanitizeFilename(requestedName) : '';
+  if (!name || name === '.' || name === '..') {
+    name = urlBase && urlBase !== 'media' ? urlBase : 'download';
+  }
+
+  const currentExt = path.posix.extname(name);
+  if (!currentExt) {
+    const inferredExt = urlExt || mimeExt;
+    if (inferredExt) {
+      name = `${name}${inferredExt}`;
+    }
+  }
+
+  return name;
+}
+
+  router.get(
+    '/:deviceId/messages/:messageId/media',
+    requireReadAccess,
+    async (req: Request, res: Response): Promise<void> => {
+      const messageId = String(req.params.messageId ?? '').trim();
+      const phone = typeof req.query.phone === 'string' ? req.query.phone.trim() : '';
+      if (!messageId || !phone) {
+        res.status(400).json({ error: 'messageId and phone query parameter are required' });
+        return;
+      }
+
+      const downloaded = await gowa.downloadMessageMedia(
+        req.deviceAccess!.gowaDeviceId,
+        messageId,
+        phone
+      );
+
+      const rawTarget =
+        downloaded.file_url ||
+        (downloaded.file_path ? `/${downloaded.file_path.replace(/^\/+/, '')}` : '');
+
+      if (!rawTarget) {
+        res.status(404).json({ error: 'Decrypted media URL not returned by GOWA' });
+        return;
+      }
+
+      const resolved = rawTarget.startsWith('/') ? `${gowa.baseUrl}${rawTarget}` : rawTarget;
+      if (!isAllowedMediaUrl(resolved, gowa.baseUrl)) {
+        res.status(400).json({ error: 'Media URL host is not allowed' });
+        return;
+      }
+
+      const requestedFilename =
+        typeof req.query.filename === 'string' && req.query.filename.trim()
+          ? req.query.filename.trim()
+          : (downloaded.filename ?? '');
+      const isDownload = req.query.download === '1' || req.query.download === 'true';
+
+      const media = await gowa.fetchMedia(resolved);
+      const finalFilename = resolveDownloadFilename(
+        requestedFilename,
+        resolved,
+        media.contentType
+      );
+      const asciiFallback = finalFilename.replace(/[^\x20-\x7e]/g, '_');
+      const disposition = isDownload ? 'attachment' : 'inline';
+
+      res.setHeader('Content-Type', media.contentType);
+      res.setHeader(
+        'Content-Disposition',
+        `${disposition}; filename="${asciiFallback}"; filename*=UTF-8''${encodeURIComponent(finalFilename)}`
+      );
+      res.setHeader('Cache-Control', 'private, max-age=300');
+      res.send(media.buffer);
+    }
+  );
+
+  router.get(
+    '/:deviceId/media',
+    requireReadAccess,
+    async (req: Request, res: Response): Promise<void> => {
+      const rawUrl = typeof req.query.url === 'string' ? req.query.url.trim() : '';
+      if (!rawUrl) {
+        res.status(400).json({ error: 'url query parameter is required' });
+        return;
+      }
+
+      const resolved = rawUrl.startsWith('/') ? `${gowa.baseUrl}${rawUrl}` : rawUrl;
+      if (!isAllowedMediaUrl(resolved, gowa.baseUrl)) {
+        res.status(400).json({ error: 'Media URL host is not allowed' });
+        return;
+      }
+
+      const requestedFilename =
+        typeof req.query.filename === 'string' ? req.query.filename.trim() : '';
+      const isDownload = req.query.download === '1' || req.query.download === 'true';
+
+      const media = await gowa.fetchMedia(resolved);
+      const finalFilename = resolveDownloadFilename(
+        requestedFilename,
+        resolved,
+        media.contentType
+      );
+      const asciiFallback = finalFilename.replace(/[^\x20-\x7e]/g, '_');
+      const disposition = isDownload ? 'attachment' : 'inline';
+
+      res.setHeader('Content-Type', media.contentType);
+      res.setHeader(
+        'Content-Disposition',
+        `${disposition}; filename="${asciiFallback}"; filename*=UTF-8''${encodeURIComponent(finalFilename)}`
+      );
+      res.setHeader('Cache-Control', 'private, max-age=300');
+      res.send(media.buffer);
+    }
+  );
+
+  return router;
+}
