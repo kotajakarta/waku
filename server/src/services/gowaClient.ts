@@ -72,6 +72,10 @@ export interface GowaClient {
   getGroups(deviceId: string): Promise<unknown>;
   getNewsletters(deviceId: string): Promise<unknown>;
   getAvatar(deviceId: string, phone: string): Promise<unknown>;
+  updateAvatar(
+    deviceId: string,
+    payload: { file: Buffer; filename: string; mimetype: string }
+  ): Promise<unknown>;
   checkUserOnWhatsApp(deviceId: string, phone: string): Promise<{ is_on_whatsapp: boolean }>;
   sendChatPresence(deviceId: string, phone: string, action: 'start' | 'stop'): Promise<unknown>;
   downloadMessageMedia(
@@ -349,6 +353,24 @@ export function createGowaClient(config: GowaClientConfig): GowaClient {
         deviceId,
       });
       avatarCache.set(key, { expiresAt: Date.now() + 10 * 60 * 1000, data });
+      return data;
+    },
+
+    async updateAvatar(deviceId, payload): Promise<unknown> {
+      const form = new FormData();
+      const blob = new Blob([new Uint8Array(payload.file)], { type: payload.mimetype });
+      form.append('avatar', blob, payload.filename);
+      const data = await requestJson('/user/avatar', {
+        method: 'POST',
+        deviceId,
+        formData: form,
+      });
+      const prefix = `${deviceId}:`;
+      for (const key of avatarCache.keys()) {
+        if (key.startsWith(prefix)) {
+          avatarCache.delete(key);
+        }
+      }
       return data;
     },
 

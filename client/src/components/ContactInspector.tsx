@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
 import {
   X,
   Pin,
@@ -20,6 +20,7 @@ import {
   Pencil,
   Loader2,
   Tag,
+  Camera,
 } from 'lucide-react';
 import type {
   ChatItem,
@@ -28,8 +29,14 @@ import type {
   SenderAgentMap,
   UserDevice,
 } from '../types/wa';
-import { api, buildMessageMediaUrl, formatChatTime, formatJidLabel } from '../lib/api';
-import { Avatar } from './Avatar';
+import {
+  api,
+  buildMessageMediaUrl,
+  formatChatTime,
+  formatJidLabel,
+  isSameWhatsAppUser,
+} from '../lib/api';
+import { Avatar, invalidateAvatarCache } from './Avatar';
 
 interface ContactInspectorProps {
   activeDevice: UserDevice;
@@ -60,16 +67,94 @@ export function ContactInspector({
   const [savingContact, setSavingContact] = useState(false);
   const [allLabels, setAllLabels] = useState<ContactLabelItem[]>([]);
   const [assignedLabelIds, setAssignedLabelIds] = useState<string[]>([]);
+  const [pendingAvatarFile, setPendingAvatarFile] = useState<File | null>(null);
+  const [pendingAvatarPreview, setPendingAvatarPreview] = useState<string>('');
+  const [uploadingAvatar, setUploadingAvatar] = useState(false);
+  const [avatarError, setAvatarError] = useState('');
+  const [avatarNotice, setAvatarNotice] = useState('');
+  const avatarInputRef = useRef<HTMLInputElement | null>(null);
 
   const displayName = formatJidLabel(chat.jid, chat.name);
   const rawId = chat.jid.replace(/@.+$/, '');
   const isDirect = chat.jid.endsWith('@s.whatsapp.net');
+  const isSelfContact = isDirect && isSameWhatsAppUser(chat.jid, activeDevice.phoneJid);
+  const canChangeSelfAvatar = isSelfContact && activeDevice.canSend;
 
   useEffect(() => {
     setEditingContact(false);
     setContactName(displayName === rawId ? '' : displayName);
     setContactNotes(chat.contact_notes ?? '');
+    setAvatarError('');
+    setAvatarNotice('');
+    setPendingAvatarFile(null);
+    setPendingAvatarPreview((prev) => {
+      if (prev) URL.revokeObjectURL(prev);
+      return '';
+    });
   }, [chat.jid, displayName, rawId, chat.contact_notes]);
+
+  useEffect(() => {
+    return () => {
+      if (pendingAvatarPreview) {
+        URL.revokeObjectURL(pendingAvatarPreview);
+      }
+    };
+  }, [pendingAvatarPreview]);
+
+  function handleSelectAvatarFile(e: ChangeEvent<HTMLInputElement>): void {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    setAvatarError('');
+    setAvatarNotice('');
+
+    const allowedTypes = ['image/jpeg', 'image/png', 'image/webp'];
+    if (!allowedTypes.includes(file.type)) {
+      setAvatarError('Gunakan gambar JPEG, PNG, atau WebP.');
+      return;
+    }
+    if (file.size > 5 * 1024 * 1024) {
+      setAvatarError('Ukuran foto maksimal 5 MB.');
+      return;
+    }
+
+    if (pendingAvatarPreview) {
+      URL.revokeObjectURL(pendingAvatarPreview);
+    }
+    setPendingAvatarFile(file);
+    setPendingAvatarPreview(URL.createObjectURL(file));
+  }
+
+  function handleCancelAvatar(): void {
+    if (pendingAvatarPreview) {
+      URL.revokeObjectURL(pendingAvatarPreview);
+    }
+    setPendingAvatarFile(null);
+    setPendingAvatarPreview('');
+    setAvatarError('');
+  }
+
+  async function handleUploadAvatar(): Promise<void> {
+    if (!pendingAvatarFile) return;
+    setUploadingAvatar(true);
+    setAvatarError('');
+    setAvatarNotice('');
+    try {
+      await api.updateAvatar(activeDevice.gowaDeviceId, pendingAvatarFile);
+      invalidateAvatarCache(activeDevice.gowaDeviceId, chat.jid);
+      if (pendingAvatarPreview) {
+        URL.revokeObjectURL(pendingAvatarPreview);
+      }
+      setPendingAvatarFile(null);
+      setPendingAvatarPreview('');
+      setAvatarNotice('Foto profil WhatsApp berhasil diperbarui.');
+    } catch (err) {
+      setAvatarError(err instanceof Error ? err.message : 'Gagal mengganti foto profil');
+    } finally {
+      setUploadingAvatar(false);
+    }
+  }
 
   useEffect(() => {
     if (!isDirect) {
@@ -181,7 +266,97 @@ export function ContactInspector({
       <div className="flex-1 overflow-y-auto p-4 space-y-5">
         {/* Identity Card */}
         <div className="flex flex-col items-center text-center pb-4 border-b border-[var(--border-default)]">
-          <Avatar deviceId={activeDevice.gowaDeviceId} jid={chat.jid} name={displayName} size="lg" />
+          {canChangeSelfAvatar ? (
+            <div className="relative group">
+              <input
+                ref={avatarInputRef}
+                type="file"
+                accept="image/jpeg,image/png,image/webp"
+                onChange={handleSelectAvatarFile}
+                className="hidden"
+              />
+              <button
+                type="button"
+                disabled={uploadingAvatar}
+                onClick={() => avatarInputRef.current?.click()}
+                title="Ganti foto profil WhatsApp"
+                aria-label="Ganti foto profil WhatsApp"
+                className="relative rounded-lg overflow-hidden cursor-pointer focus:outline-none focus:ring-2 focus:ring-[var(--primary)] disabled:opacity-60"
+              >
+                {pendingAvatarPreview ? (
+                  <img
+                    src={pendingAvatarPreview}
+                    alt="Pratinjau foto profil"
+                    className="h-14 w-14 shrink-0 rounded-lg object-cover bg-[var(--bg-subtle)] border border-[var(--primary)]"
+                  />
+                ) : (
+                  <Avatar
+                    deviceId={activeDevice.gowaDeviceId}
+                    jid={chat.jid}
+                    name={displayName}
+                    size="lg"
+                  />
+                )}
+                <div className="absolute inset-0 bg-slate-950/60 opacity-0 group-hover:opacity-100 transition flex flex-col items-center justify-center text-white text-[10px] font-medium gap-0.5">
+                  {uploadingAvatar ? (
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                  ) : (
+                    <>
+                      <Camera className="h-4 w-4" />
+                      <span>Ubah</span>
+                    </>
+                  )}
+                </div>
+              </button>
+              <button
+                type="button"
+                disabled={uploadingAvatar}
+                onClick={() => avatarInputRef.current?.click()}
+                title="Ganti foto profil WhatsApp"
+                aria-label="Pilih foto profil baru"
+                className="absolute -bottom-1.5 -right-1.5 h-6 w-6 rounded-full bg-[var(--primary)] hover:bg-[var(--primary-hover)] text-white shadow flex items-center justify-center border-2 border-[var(--bg-surface)] transition cursor-pointer disabled:opacity-60"
+              >
+                <Camera className="h-3 w-3" />
+              </button>
+            </div>
+          ) : (
+            <Avatar deviceId={activeDevice.gowaDeviceId} jid={chat.jid} name={displayName} size="lg" />
+          )}
+
+          {canChangeSelfAvatar && pendingAvatarFile && (
+            <div className="mt-2.5 flex items-center justify-center gap-1.5">
+              <button
+                type="button"
+                disabled={uploadingAvatar}
+                onClick={handleCancelAvatar}
+                className="px-2.5 py-1 rounded-md border border-[var(--border-default)] text-xs text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] cursor-pointer disabled:opacity-60"
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                disabled={uploadingAvatar}
+                onClick={() => void handleUploadAvatar()}
+                className="px-3 py-1 rounded-md bg-[var(--primary)] hover:bg-[var(--primary-hover)] text-white text-xs font-medium inline-flex items-center gap-1 cursor-pointer disabled:opacity-60"
+              >
+                {uploadingAvatar && <Loader2 className="h-3 w-3 animate-spin" />}
+                Simpan Foto
+              </button>
+            </div>
+          )}
+
+          {avatarError && (
+            <div className="mt-2 w-full rounded-md bg-rose-500/10 border border-rose-500/25 px-2.5 py-1.5 text-[11px] text-rose-600 dark:text-rose-400">
+              {avatarError}
+            </div>
+          )}
+
+          {avatarNotice && (
+            <div className="mt-2 w-full rounded-md bg-emerald-500/10 border border-emerald-500/30 px-2.5 py-1.5 text-[11px] text-emerald-600 dark:text-emerald-400">
+              {avatarNotice}
+            </div>
+          )}
+
           <h3 className="mt-3 font-semibold text-[15px] leading-snug break-words max-w-full">
             {displayName}
           </h3>
@@ -193,7 +368,7 @@ export function ContactInspector({
             ) : (
               <User className="h-3 w-3" />
             )}
-            <span>{channelType}</span>
+            <span>{isSelfContact ? 'Kontak Sendiri (Anda)' : channelType}</span>
           </div>
 
           <button

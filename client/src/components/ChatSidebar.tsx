@@ -1,8 +1,9 @@
-import { useEffect, useMemo, useState, type MouseEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
 import {
   Search,
   RefreshCw,
   Users,
+  User,
   Radio,
   X,
   Pin,
@@ -12,6 +13,8 @@ import {
   Mail,
   MailOpen,
   Copy,
+  Menu,
+  Check,
 } from 'lucide-react';
 import type { ChatItem, UserDevice } from '../types/wa';
 import { formatChatTime, formatJidLabel } from '../lib/api';
@@ -54,7 +57,27 @@ export function ChatSidebar({
   onRefresh,
 }: ChatSidebarProps) {
   const [filterTab, setFilterTab] = useState<FilterTab>('all');
+  const [showMoreFilters, setShowMoreFilters] = useState(false);
   const [contextMenu, setContextMenu] = useState<ChatContextMenuState | null>(null);
+  const moreFiltersRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!showMoreFilters) return;
+    const onPointerDown = (e: globalThis.MouseEvent): void => {
+      if (moreFiltersRef.current && !moreFiltersRef.current.contains(e.target as Node)) {
+        setShowMoreFilters(false);
+      }
+    };
+    const onKeyDown = (e: globalThis.KeyboardEvent): void => {
+      if (e.key === 'Escape') setShowMoreFilters(false);
+    };
+    window.addEventListener('mousedown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('mousedown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [showMoreFilters]);
 
   useEffect(() => {
     if (!contextMenu) return;
@@ -107,10 +130,10 @@ export function ChatSidebar({
   return (
     <aside className="w-full md:w-[330px] lg:w-[356px] shrink-0 flex flex-col bg-[var(--bg-surface)] border-r border-[var(--border-default)] h-full relative">
       {/* Panel Header */}
-      <div className="h-[56px] px-4 flex items-center justify-between border-b border-[var(--border-default)] shrink-0">
-        <div className="flex items-center gap-2">
-          <h2 className="text-sm font-semibold tracking-tight">Percakapan</h2>
-          <span className="text-[11px] font-medium px-2 py-0.5 rounded-full bg-[var(--bg-subtle)] text-[var(--text-muted)] tabular-nums">
+      <div className="h-[44px] px-3 flex items-center justify-between border-b border-[var(--border-default)] shrink-0">
+        <div className="flex items-center gap-1.5">
+          <h2 className="text-[13px] font-semibold tracking-tight">Percakapan</h2>
+          <span className="text-[10px] font-medium px-1.5 py-0.5 rounded-full bg-[var(--bg-subtle)] text-[var(--text-muted)] tabular-nums">
             {filteredChats.length}
           </span>
         </div>
@@ -120,22 +143,22 @@ export function ChatSidebar({
           onClick={onRefresh}
           aria-label="Muat ulang daftar percakapan"
           title="Muat ulang"
-          className="p-1.5 rounded-md text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition cursor-pointer"
+          className="p-1 rounded-md text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition cursor-pointer"
         >
-          <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} />
+          <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
         </button>
       </div>
 
       {/* Search & Filter Tabs */}
-      <div className="p-3 space-y-2.5 border-b border-[var(--border-default)]">
+      <div className="px-2.5 py-2 space-y-1.5 border-b border-[var(--border-default)]">
         <div className="relative flex items-center">
-          <Search className="h-3.5 w-3.5 absolute left-3 text-[var(--text-muted)]" />
+          <Search className="h-3.5 w-3.5 absolute left-2.5 text-[var(--text-muted)]" />
           <input
             type="text"
             value={searchQuery}
             onChange={(e) => onSearchChange(e.target.value)}
             placeholder="Cari kontak, grup, atau nomor..."
-            className="w-full rounded-md bg-[var(--bg-subtle)] border border-[var(--border-default)] pl-8 pr-7 py-1.5 text-xs outline-none focus:bg-[var(--bg-input)] focus:border-[var(--primary)] focus:ring-2 focus:ring-[var(--primary)]/15 transition placeholder:text-[var(--text-muted)]"
+            className="w-full rounded-md bg-[var(--bg-subtle)] border border-[var(--border-default)] pl-8 pr-7 py-1 text-xs outline-none focus:bg-[var(--bg-input)] focus:border-[var(--primary)] focus:ring-2 focus:ring-[var(--primary)]/15 transition placeholder:text-[var(--text-muted)]"
           />
           {searchQuery && (
             <button
@@ -149,15 +172,12 @@ export function ChatSidebar({
           )}
         </div>
 
-        <div className="flex flex-wrap items-center gap-1">
+        <div className="flex items-center gap-1 flex-nowrap">
           {(
             [
               { id: 'all', label: 'Semua' },
               { id: 'unread', label: 'Unread' },
-              { id: 'direct', label: 'Kontak' },
               { id: 'groups', label: 'Grup' },
-              { id: 'newsletters', label: 'Newsletter' },
-              { id: 'archived', label: 'Arsip' },
             ] as const
           ).map((tab) => {
             const active = filterTab === tab.id;
@@ -165,8 +185,11 @@ export function ChatSidebar({
               <button
                 key={tab.id}
                 type="button"
-                onClick={() => setFilterTab(tab.id)}
-                className={`px-2.5 py-1 rounded-md text-[11px] font-medium transition cursor-pointer inline-flex items-center gap-1.5 border ${
+                onClick={() => {
+                  setFilterTab(tab.id);
+                  setShowMoreFilters(false);
+                }}
+                className={`px-2 py-1 rounded-md text-[11px] font-medium transition cursor-pointer inline-flex items-center gap-1 border whitespace-nowrap ${
                   active
                     ? 'bg-[var(--primary)] text-white border-[var(--primary)] shadow-xs'
                     : 'bg-[var(--bg-subtle)] text-[var(--text-secondary)] border-transparent hover:border-[var(--border-default)] hover:text-[var(--text-primary)]'
@@ -175,7 +198,7 @@ export function ChatSidebar({
                 <span>{tab.label}</span>
                 {tab.id === 'unread' && unreadTotal > 0 && (
                   <span
-                    className={`h-4 min-w-4 px-1 rounded-full text-[10px] font-semibold tabular-nums flex items-center justify-center ${
+                    className={`h-3.5 min-w-3.5 px-1 rounded-full text-[10px] font-semibold tabular-nums flex items-center justify-center ${
                       active
                         ? 'bg-white/20 text-white'
                         : 'bg-[#10b981] text-white shadow-[0_0_6px_rgba(16,185,129,0.7)]'
@@ -187,6 +210,66 @@ export function ChatSidebar({
               </button>
             );
           })}
+
+          {/* Overflow 3-bar Filter Menu */}
+          <div ref={moreFiltersRef} className="relative ml-auto">
+            {(() => {
+              const moreOptions = [
+                { id: 'direct' as const, label: 'Kontak', Icon: User },
+                { id: 'newsletters' as const, label: 'Newsletter', Icon: Radio },
+                { id: 'archived' as const, label: 'Arsip', Icon: Archive },
+              ];
+              const activeMore = moreOptions.find((o) => o.id === filterTab);
+              return (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => setShowMoreFilters((v) => !v)}
+                    aria-label="Filter lainnya"
+                    aria-expanded={showMoreFilters}
+                    title="Filter lainnya (Kontak, Newsletter, Arsip)"
+                    className={`px-2 py-1 rounded-md text-[11px] font-medium transition cursor-pointer inline-flex items-center gap-1 border whitespace-nowrap ${
+                      activeMore
+                        ? 'bg-[var(--primary)] text-white border-[var(--primary)] shadow-xs'
+                        : 'bg-[var(--bg-subtle)] text-[var(--text-secondary)] border-transparent hover:border-[var(--border-default)] hover:text-[var(--text-primary)]'
+                    }`}
+                  >
+                    <Menu className="h-3.5 w-3.5" />
+                    {activeMore && <span>{activeMore.label}</span>}
+                  </button>
+
+                  {showMoreFilters && (
+                    <div className="absolute right-0 mt-1 w-40 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-default)] shadow-xl py-1 z-30 text-xs">
+                      {moreOptions.map(({ id, label, Icon }) => {
+                        const isSelected = filterTab === id;
+                        return (
+                          <button
+                            key={id}
+                            type="button"
+                            onClick={() => {
+                              setFilterTab(id);
+                              setShowMoreFilters(false);
+                            }}
+                            className={`w-full px-3 py-1.5 flex items-center justify-between gap-2 text-left transition cursor-pointer ${
+                              isSelected
+                                ? 'bg-[var(--primary-soft)] text-[var(--primary)] font-medium'
+                                : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
+                            }`}
+                          >
+                            <span className="inline-flex items-center gap-2">
+                              <Icon className="h-3.5 w-3.5" />
+                              <span>{label}</span>
+                            </span>
+                            {isSelected && <Check className="h-3.5 w-3.5" />}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </>
+              );
+            })()}
+          </div>
         </div>
       </div>
 

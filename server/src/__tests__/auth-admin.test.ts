@@ -267,6 +267,7 @@ function createFakeDeps(): {
     getContacts: async () => ({ data: [] }),
     getGroups: async () => ({ data: [] }),
     getAvatar: async () => ({ url: 'https://pps.whatsapp.net/avatar.jpg' }),
+    updateAvatar: async () => ({ status: 'ok' }),
     fetchMedia: async () => ({ contentType: 'image/jpeg', buffer: Buffer.from('img') }),
   };
 

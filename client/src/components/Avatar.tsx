@@ -1,8 +1,40 @@
 import { useEffect, useState } from 'react';
 import { Users, Radio } from 'lucide-react';
-import { api, buildMediaProxyUrl, getSenderColor } from '../lib/api';
+import { api, buildMediaProxyUrl, getSenderColor, normalizePhoneNumber } from '../lib/api';
 
 const avatarUrlCache = new Map<string, string>();
+const avatarVersionMap = new Map<string, number>();
+const avatarListeners = new Set<() => void>();
+
+export function invalidateAvatarCache(deviceId: string, jid?: string): void {
+  const targetNum = jid ? normalizePhoneNumber(jid) : '';
+  const prefix = `${deviceId}:`;
+  const stamp = Date.now();
+
+  for (const key of Array.from(avatarUrlCache.keys())) {
+    if (!key.startsWith(prefix)) continue;
+    if (!targetNum) {
+      avatarUrlCache.delete(key);
+      avatarVersionMap.set(key, stamp);
+    } else {
+      const keyJid = key.slice(prefix.length);
+      if (normalizePhoneNumber(keyJid) === targetNum) {
+        avatarUrlCache.delete(key);
+        avatarVersionMap.set(key, stamp);
+      }
+    }
+  }
+
+  if (jid) {
+    avatarVersionMap.set(`${deviceId}:${jid}`, stamp);
+  } else {
+    avatarVersionMap.set(`${deviceId}:*`, stamp);
+  }
+
+  for (const listener of avatarListeners) {
+    listener();
+  }
+}
 
 interface AvatarProps {
   deviceId: string;
@@ -13,6 +45,7 @@ interface AvatarProps {
 
 export function Avatar({ deviceId, jid, name, size = 'md' }: AvatarProps) {
   const cacheKey = `${deviceId}:${jid}`;
+  const [revision, setRevision] = useState(0);
   const [url, setUrl] = useState<string>(() => avatarUrlCache.get(cacheKey) ?? '');
   const [failed, setFailed] = useState(false);
 
@@ -20,6 +53,16 @@ export function Avatar({ deviceId, jid, name, size = 'md' }: AvatarProps) {
   const isNewsletter = jid.endsWith('@newsletter');
   const sizeClass =
     size === 'sm' ? 'h-9 w-9 text-xs' : size === 'lg' ? 'h-14 w-14 text-base' : 'h-10 w-10 text-sm';
+
+  useEffect(() => {
+    const onInvalidate = (): void => {
+      setRevision((r) => r + 1);
+    };
+    avatarListeners.add(onInvalidate);
+    return () => {
+      avatarListeners.delete(onInvalidate);
+    };
+  }, []);
 
   useEffect(() => {
     if (!deviceId || !jid || jid === 'status@broadcast' || isNewsletter) return;
@@ -46,7 +89,7 @@ export function Avatar({ deviceId, jid, name, size = 'md' }: AvatarProps) {
     return () => {
       cancelled = true;
     };
-  }, [cacheKey, deviceId, jid, isNewsletter]);
+  }, [cacheKey, deviceId, jid, isNewsletter, revision]);
 
   const initials = (name || jid)
     .replace(/[^a-zA-Z0-9\s]/g, '')
@@ -57,9 +100,12 @@ export function Avatar({ deviceId, jid, name, size = 'md' }: AvatarProps) {
     .join('');
 
   if (url && !failed) {
+    const version = avatarVersionMap.get(cacheKey) ?? avatarVersionMap.get(`${deviceId}:*`) ?? 0;
+    const baseProxyUrl = buildMediaProxyUrl(deviceId, url);
+    const imgSrc = version > 0 ? `${baseProxyUrl}&_v=${version}` : baseProxyUrl;
     return (
       <img
-        src={buildMediaProxyUrl(deviceId, url)}
+        src={imgSrc}
         alt={name}
         loading="lazy"
         onError={() => setFailed(true)}

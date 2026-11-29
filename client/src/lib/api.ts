@@ -481,6 +481,15 @@ export const api = {
     );
   },
 
+  async updateAvatar(deviceId: string, file: File): Promise<{ results: unknown }> {
+    const form = new FormData();
+    form.append('avatar', file);
+    return apiFetch(`/api/wa/${encodeURIComponent(deviceId)}/avatar`, {
+      method: 'POST',
+      body: form,
+    });
+  },
+
   async updateChatPreferences(
     deviceId: string,
     chatJid: string,
@@ -831,6 +840,21 @@ export function formatDateDivider(iso: string): string {
 export function formatJidLabel(jid: string, name?: string): string {
   if (name && name.trim().length > 0) return name;
   return jid.replace(/@(s\.whatsapp\.net|g\.us|newsletter|lid|broadcast)$/, '');
+}
+
+export function normalizePhoneNumber(jid: string | null | undefined): string {
+  if (!jid) return '';
+  const local = jid.split('@')[0]?.split(':')[0] ?? '';
+  return local.replace(/[^\d]/g, '');
+}
+
+export function isSameWhatsAppUser(
+  jidA: string | null | undefined,
+  jidB: string | null | undefined
+): boolean {
+  const numA = normalizePhoneNumber(jidA);
+  const numB = normalizePhoneNumber(jidB);
+  return numA.length > 0 && numA === numB;
 }
 
 const SENDER_COLORS = [

@@ -788,17 +788,61 @@ export function createWaRouter(
     '/:deviceId/avatar',
     requireReadAccess,
     async (req: Request, res: Response): Promise<void> => {
-      const phone = typeof req.query.phone === 'string' ? req.query.phone.trim() : '';
-      if (!phone) {
+      const rawPhone = typeof req.query.phone === 'string' ? req.query.phone.trim() : '';
+      if (!rawPhone) {
         res.status(400).json({ error: 'phone query parameter is required' });
         return;
       }
+      const phone = rawPhone.replace(/:\d+(@s\.whatsapp\.net)$/i, '$1');
       try {
         const results = await gowa.getAvatar(req.deviceAccess!.gowaDeviceId, phone);
         res.json({ results });
       } catch {
         res.json({ results: { url: '' } });
       }
+    }
+  );
+
+  const ALLOWED_AVATAR_MIMES = new Set(['image/jpeg', 'image/png', 'image/webp']);
+  const MAX_AVATAR_BYTES = 5 * 1024 * 1024;
+
+  router.post(
+    '/:deviceId/avatar',
+    requireSendAccess,
+    upload.single('avatar'),
+    async (req: Request, res: Response): Promise<void> => {
+      if (!req.file || req.file.buffer.length === 0) {
+        res.status(400).json({ error: 'File foto profil wajib diunggah' });
+        return;
+      }
+
+      if (req.file.buffer.length > MAX_AVATAR_BYTES) {
+        res.status(400).json({ error: 'Ukuran foto profil maksimal 5 MB' });
+        return;
+      }
+
+      const detectedMime = detectMimeFromMagicBytes(req.file.buffer);
+      if (!detectedMime || !ALLOWED_AVATAR_MIMES.has(detectedMime)) {
+        res.status(400).json({
+          error: 'Format foto tidak valid. Gunakan gambar JPEG, PNG, atau WebP.',
+        });
+        return;
+      }
+
+      const ext = MIME_EXT_MAP[detectedMime] ?? '.jpg';
+      const safeFilename = `avatar-${crypto.randomBytes(6).toString('hex')}${ext}`;
+
+      const results = await gowa.updateAvatar(req.deviceAccess!.gowaDeviceId, {
+        file: req.file.buffer,
+        filename: safeFilename,
+        mimetype: detectedMime,
+      });
+
+      sseHub.broadcast(req.deviceAccess!.gowaDeviceId, 'avatar_update', {
+        updatedAt: Date.now(),
+      });
+
+      res.json({ results });
     }
   );
 

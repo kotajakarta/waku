@@ -9,6 +9,7 @@ function setupGowaTestApp(): {
 } {
   const now = new Date();
   const sentMessages: Array<{ deviceId: string; phone: string; message: string }> = [];
+  const updatedAvatars: Array<{ deviceId: string; filename: string; mimetype: string; size: number }> = [];
 
   const users = [
     {
@@ -277,6 +278,18 @@ function setupGowaTestApp(): {
       ],
     }),
     getAvatar: async () => ({ url: 'https://pps.whatsapp.net/pic.jpg' }),
+    updateAvatar: async (
+      deviceId: string,
+      payload: { file: Buffer; filename: string; mimetype: string }
+    ) => {
+      updatedAvatars.push({
+        deviceId,
+        filename: payload.filename,
+        mimetype: payload.mimetype,
+        size: payload.file.length,
+      });
+      return { status: 'ok', message: 'Avatar updated' };
+    },
     downloadMessageMedia: async (_deviceId: string, messageId: string, _phone: string) => {
       if (messageId === 'm-video-1') {
         return {
@@ -315,17 +328,19 @@ function setupGowaTestApp(): {
     jwtSecret: 'test-jwt-secret-key-at-least-32-chars!!',
   });
 
-  return { app, sentMessages };
+  return { app, sentMessages, updatedAvatars };
 }
 
 describe('GOWA Proxy, IDOR & SSRF Guards', () => {
   let app: ReturnType<typeof createApp>;
   let sentMessages: Array<{ deviceId: string; phone: string; message: string }>;
+  let updatedAvatars: Array<{ deviceId: string; filename: string; mimetype: string; size: number }>;
 
   beforeEach(() => {
     const setup = setupGowaTestApp();
     app = setup.app;
     sentMessages = setup.sentMessages;
+    updatedAvatars = setup.updatedAvatars;
   });
 
   async function loginAs(identifier: string, password: string): Promise<string> {
@@ -648,5 +663,51 @@ describe('GOWA Proxy, IDOR & SSRF Guards', () => {
 
     expect(badRangeRes.status).toBe(416);
     expect(badRangeRes.headers['content-range']).toBe('bytes */32');
+  });
+
+  it('allows authorized user to update WhatsApp profile photo and enforces permission & magic-byte validation', async () => {
+    const adminToken = await loginAs('admin', 'Admin123!');
+    const readOnlyToken = await loginAs('viewer', 'Viewer123!');
+
+    // Valid PNG magic bytes header
+    const validPng = Buffer.from([
+      0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d,
+    ]);
+
+    // Read-only agent must be rejected (403)
+    const forbiddenRes = await request(app)
+      .post('/api/wa/dev-main/avatar')
+      .set('Authorization', `Bearer ${readOnlyToken}`)
+      .attach('avatar', validPng, { filename: 'photo.png', contentType: 'image/png' });
+    expect(forbiddenRes.status).toBe(403);
+
+    // Missing file must be rejected (400)
+    const missingRes = await request(app)
+      .post('/api/wa/dev-main/avatar')
+      .set('Authorization', `Bearer ${adminToken}`);
+    expect(missingRes.status).toBe(400);
+
+    // Spoofed file (HTML disguised as .png) must be rejected by magic bytes check (400)
+    const spoofedRes = await request(app)
+      .post('/api/wa/dev-main/avatar')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .attach('avatar', Buffer.from('<html><script>alert(1)</script></html>'), {
+        filename: 'evil.png',
+        contentType: 'image/png',
+      });
+    expect(spoofedRes.status).toBe(400);
+
+    // Valid PNG upload succeeds and forwards to GOWA
+    const okRes = await request(app)
+      .post('/api/wa/dev-main/avatar')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .attach('avatar', validPng, { filename: 'my-photo.png', contentType: 'image/png' });
+    expect(okRes.status).toBe(200);
+    expect(updatedAvatars).toHaveLength(1);
+    expect(updatedAvatars[0]).toMatchObject({
+      deviceId: 'dev-main',
+      mimetype: 'image/png',
+      size: validPng.length,
+    });
   });
 });

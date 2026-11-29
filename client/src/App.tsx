@@ -51,6 +51,7 @@ import { DeviceModal } from './components/DeviceModal';
 import { AdminUsersModal } from './components/AdminUsersModal';
 import { NewChatModal } from './components/NewChatModal';
 import { ProfileModal } from './components/ProfileModal';
+import { invalidateAvatarCache } from './components/Avatar';
 import { GowaServersModal } from './components/GowaServersModal';
 import { ContactsCrmModal } from './components/ContactsCrmModal';
 import { TemplatesModal } from './components/TemplatesModal';
@@ -382,6 +383,10 @@ export function App() {
         void fetchChatsAndStatus(true);
         void fetchMessages(true);
       }, 350);
+    });
+
+    es.addEventListener('avatar_update', () => {
+      invalidateAvatarCache(activeDevice.gowaDeviceId);
     });
 
     const interval = window.setInterval(() => {
@@ -950,6 +955,7 @@ export function App() {
       {showProfileModal && (
         <ProfileModal
           user={user}
+          activeDevice={activeDevice}
           onClose={() => setShowProfileModal(false)}
           onUpdated={(updatedUser) => setUser(updatedUser)}
         />

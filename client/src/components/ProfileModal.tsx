@@ -1,22 +1,30 @@
-import { useState, type FormEvent } from 'react';
-import { X, User, Lock, Loader2, CheckCircle2, Settings } from 'lucide-react';
-import { api, setStoredToken } from '../lib/api';
-import type { UserProfile } from '../types/wa';
+import { useEffect, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
+import { X, User, Lock, Loader2, CheckCircle2, Settings, Camera, Smartphone } from 'lucide-react';
+import { api, normalizePhoneNumber, setStoredToken } from '../lib/api';
+import type { UserDevice, UserProfile } from '../types/wa';
+import { Avatar, invalidateAvatarCache } from './Avatar';
 
 interface ProfileModalProps {
   user: UserProfile;
+  activeDevice?: UserDevice | null;
   onClose: () => void;
   onUpdated: (updatedUser: UserProfile) => void;
 }
 
-export function ProfileModal({ user, onClose, onUpdated }: ProfileModalProps) {
-  const [tab, setTab] = useState<'profile' | 'password'>('profile');
+export function ProfileModal({ user, activeDevice, onClose, onUpdated }: ProfileModalProps) {
+  const [tab, setTab] = useState<'profile' | 'whatsapp' | 'password'>('profile');
 
   // Profile state
   const [name, setName] = useState(user.name);
   const [username, setUsername] = useState(user.username);
   const [email, setEmail] = useState(user.email);
   const [savingProfile, setSavingProfile] = useState(false);
+
+  // WhatsApp Avatar state
+  const [avatarFile, setAvatarFile] = useState<File | null>(null);
+  const [avatarPreview, setAvatarPreview] = useState('');
+  const [savingAvatar, setSavingAvatar] = useState(false);
+  const avatarInputRef = useRef<HTMLInputElement | null>(null);
 
   // Password state
   const [currentPassword, setCurrentPassword] = useState('');
@@ -26,6 +34,63 @@ export function ProfileModal({ user, onClose, onUpdated }: ProfileModalProps) {
 
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
+
+  useEffect(() => {
+    return () => {
+      if (avatarPreview) {
+        URL.revokeObjectURL(avatarPreview);
+      }
+    };
+  }, [avatarPreview]);
+
+  function handlePickWaAvatar(e: ChangeEvent<HTMLInputElement>): void {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    setError('');
+    setNotice('');
+
+    const allowedTypes = ['image/jpeg', 'image/png', 'image/webp'];
+    if (!allowedTypes.includes(file.type)) {
+      setError('Format foto tidak valid. Gunakan gambar JPEG, PNG, atau WebP.');
+      return;
+    }
+    if (file.size > 5 * 1024 * 1024) {
+      setError('Ukuran foto profil maksimal 5 MB.');
+      return;
+    }
+
+    if (avatarPreview) URL.revokeObjectURL(avatarPreview);
+    setAvatarFile(file);
+    setAvatarPreview(URL.createObjectURL(file));
+  }
+
+  function handleCancelWaAvatar(): void {
+    if (avatarPreview) URL.revokeObjectURL(avatarPreview);
+    setAvatarFile(null);
+    setAvatarPreview('');
+    setError('');
+  }
+
+  async function handleSaveWaAvatar(): Promise<void> {
+    if (!activeDevice || !avatarFile) return;
+    setError('');
+    setNotice('');
+    setSavingAvatar(true);
+    try {
+      await api.updateAvatar(activeDevice.gowaDeviceId, avatarFile);
+      invalidateAvatarCache(activeDevice.gowaDeviceId, activeDevice.phoneJid ?? undefined);
+      if (avatarPreview) URL.revokeObjectURL(avatarPreview);
+      setAvatarFile(null);
+      setAvatarPreview('');
+      setNotice('Foto profil WhatsApp berhasil diperbarui.');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Gagal memperbarui foto profil WhatsApp');
+    } finally {
+      setSavingAvatar(false);
+    }
+  }
 
   async function handleSaveProfile(e: FormEvent): Promise<void> {
     e.preventDefault();
@@ -96,7 +161,7 @@ export function ProfileModal({ user, onClose, onUpdated }: ProfileModalProps) {
         </div>
 
         {/* Tabs */}
-        <div className="px-5 pt-3 border-b border-[var(--border-default)] flex gap-2">
+        <div className="px-5 pt-3 border-b border-[var(--border-default)] flex gap-3">
           <button
             type="button"
             onClick={() => {
@@ -113,6 +178,24 @@ export function ProfileModal({ user, onClose, onUpdated }: ProfileModalProps) {
             <User className="h-3.5 w-3.5" />
             <span>Profil & Username</span>
           </button>
+          {activeDevice && (
+            <button
+              type="button"
+              onClick={() => {
+                setTab('whatsapp');
+                setError('');
+                setNotice('');
+              }}
+              className={`pb-2.5 px-1 text-xs font-medium border-b-2 transition flex items-center gap-1.5 cursor-pointer ${
+                tab === 'whatsapp'
+                  ? 'border-[var(--primary)] text-[var(--primary)]'
+                  : 'border-transparent text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+              }`}
+            >
+              <Camera className="h-3.5 w-3.5" />
+              <span>Foto Profil WA</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={() => {
@@ -208,6 +291,131 @@ export function ProfileModal({ user, onClose, onUpdated }: ProfileModalProps) {
                 </button>
               </div>
             </form>
+          ) : tab === 'whatsapp' && activeDevice ? (
+            <div className="space-y-4">
+              <div className="flex flex-col items-center text-center py-2">
+                <input
+                  ref={avatarInputRef}
+                  type="file"
+                  accept="image/jpeg,image/png,image/webp"
+                  onChange={handlePickWaAvatar}
+                  className="hidden"
+                />
+                <div className="relative group">
+                  <button
+                    type="button"
+                    disabled={!activeDevice.canSend || savingAvatar}
+                    onClick={() => avatarInputRef.current?.click()}
+                    title={
+                      activeDevice.canSend
+                        ? 'Klik untuk mengganti foto profil WhatsApp'
+                        : 'Akun Anda hanya memiliki izin baca untuk perangkat ini'
+                    }
+                    className="relative rounded-full overflow-hidden h-24 w-24 border-2 border-[var(--border-default)] bg-[var(--bg-subtle)] flex items-center justify-center cursor-pointer disabled:cursor-not-allowed focus:outline-none focus:ring-2 focus:ring-[var(--primary)]"
+                  >
+                    {avatarPreview ? (
+                      <img
+                        src={avatarPreview}
+                        alt="Pratinjau foto profil WhatsApp"
+                        className="h-24 w-24 object-cover"
+                      />
+                    ) : activeDevice.phoneJid ? (
+                      <div className="[&_img]:!h-24 [&_img]:!w-24 [&_img]:!rounded-full [&_div]:!h-24 [&_div]:!w-24 [&_div]:!rounded-full [&_div]:!text-xl">
+                        <Avatar
+                          deviceId={activeDevice.gowaDeviceId}
+                          jid={activeDevice.phoneJid}
+                          name={activeDevice.label}
+                          size="lg"
+                        />
+                      </div>
+                    ) : (
+                      <Smartphone className="h-9 w-9 text-[var(--text-muted)]" />
+                    )}
+                    {activeDevice.canSend && (
+                      <div className="absolute inset-0 bg-slate-950/60 opacity-0 group-hover:opacity-100 transition flex flex-col items-center justify-center text-white text-[11px] font-medium gap-1">
+                        {savingAvatar ? (
+                          <Loader2 className="h-5 w-5 animate-spin" />
+                        ) : (
+                          <>
+                            <Camera className="h-5 w-5" />
+                            <span>Ubah Foto</span>
+                          </>
+                        )}
+                      </div>
+                    )}
+                  </button>
+                  {activeDevice.canSend && (
+                    <button
+                      type="button"
+                      disabled={savingAvatar}
+                      onClick={() => avatarInputRef.current?.click()}
+                      aria-label="Pilih foto profil WhatsApp"
+                      className="absolute bottom-0 right-0 h-8 w-8 rounded-full bg-[var(--primary)] hover:bg-[var(--primary-hover)] text-white shadow flex items-center justify-center border-2 border-[var(--bg-surface)] transition cursor-pointer disabled:opacity-60"
+                    >
+                      <Camera className="h-4 w-4" />
+                    </button>
+                  )}
+                </div>
+
+                <div className="mt-3 font-semibold text-sm">{activeDevice.label}</div>
+                <div className="text-xs text-[var(--text-muted)] font-mono">
+                  {normalizePhoneNumber(activeDevice.phoneJid) || activeDevice.gowaDeviceId}
+                </div>
+                <p className="mt-2 text-[11px] text-[var(--text-muted)] max-w-xs">
+                  Foto ini akan mengganti foto profil akun WhatsApp pada perangkat aktif (format JPEG, PNG, atau WebP, maks. 5 MB).
+                </p>
+              </div>
+
+              {!activeDevice.canSend && (
+                <div className="rounded-md bg-amber-500/10 border border-amber-500/25 px-3 py-2 text-xs text-amber-700 dark:text-amber-400">
+                  Anda tidak memiliki izin ubah/kirim untuk perangkat ini.
+                </div>
+              )}
+
+              <div className="pt-2 flex justify-end gap-2">
+                {avatarFile ? (
+                  <>
+                    <button
+                      type="button"
+                      disabled={savingAvatar}
+                      onClick={handleCancelWaAvatar}
+                      className="px-3.5 py-2 rounded-md border border-[var(--border-default)] text-xs font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] cursor-pointer disabled:opacity-60"
+                    >
+                      Batal
+                    </button>
+                    <button
+                      type="button"
+                      disabled={savingAvatar}
+                      onClick={() => void handleSaveWaAvatar()}
+                      className="px-4 py-2 rounded-md bg-[var(--primary)] hover:bg-[var(--primary-hover)] text-white text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                    >
+                      {savingAvatar && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                      Simpan Foto Profil
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <button
+                      type="button"
+                      onClick={onClose}
+                      className="px-3.5 py-2 rounded-md border border-[var(--border-default)] text-xs font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] cursor-pointer"
+                    >
+                      Tutup
+                    </button>
+                    {activeDevice.canSend && (
+                      <button
+                        type="button"
+                        onClick={() => avatarInputRef.current?.click()}
+                        className="px-4 py-2 rounded-md bg-[var(--primary)] hover:bg-[var(--primary-hover)] text-white text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <Camera className="h-3.5 w-3.5" />
+                        Pilih Foto Baru
+                      </button>
+                    )}
+                  </>
+                )}
+              </div>
+            </div>
           ) : (
             <form onSubmit={handleChangePassword} className="space-y-3.5">
               <div>

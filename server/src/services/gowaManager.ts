@@ -138,6 +138,10 @@ export function createDynamicGowaClient(
       return (await resolveClient()).getAvatar(deviceId, phone);
     },
 
+    async updateAvatar(deviceId, payload): Promise<unknown> {
+      return (await resolveClient()).updateAvatar(deviceId, payload);
+    },
+
     async checkUserOnWhatsApp(deviceId, phone): Promise<{ is_on_whatsapp: boolean }> {
       return (await resolveClient()).checkUserOnWhatsApp(deviceId, phone);
     },
