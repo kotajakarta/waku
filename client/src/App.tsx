@@ -90,6 +90,7 @@ export function App() {
   const [showProfileModal, setShowProfileModal] = useState(false);
   const [showServersModal, setShowServersModal] = useState(false);
   const [showCrmModal, setShowCrmModal] = useState(false);
+  const [labelsRefreshKey, setLabelsRefreshKey] = useState(0);
   const [showTemplatesModal, setShowTemplatesModal] = useState(false);
   const [showBroadcastModal, setShowBroadcastModal] = useState(false);
   const [showAiModal, setShowAiModal] = useState(false);
@@ -938,7 +939,12 @@ export function App() {
               onUpdateChatPref={(jid, payload) => void handleUpdateChatPref(jid, payload)}
               searchQuery={searchQuery}
               onSearchChange={setSearchQuery}
-              onRefresh={() => void fetchChatsAndStatus(false)}
+              onRefresh={() => {
+                void fetchChatsAndStatus(false);
+                setLabelsRefreshKey((k) => k + 1);
+              }}
+              labelsRefreshKey={labelsRefreshKey}
+              onOpenLabels={() => setShowCrmModal(true)}
             />
           </div>
 
@@ -1040,9 +1046,15 @@ export function App() {
       {showCrmModal && activeDevice && (
         <ContactsCrmModal
           deviceId={activeDevice.gowaDeviceId}
-          onClose={() => setShowCrmModal(false)}
+          onClose={() => {
+            setShowCrmModal(false);
+            setLabelsRefreshKey((k) => k + 1);
+          }}
           onStartChat={(chat) => setSelectedChat(chat)}
-          onContactsChanged={() => void fetchChatsAndStatus(true)}
+          onContactsChanged={() => {
+            void fetchChatsAndStatus(true);
+            setLabelsRefreshKey((k) => k + 1);
+          }}
         />
       )}
 

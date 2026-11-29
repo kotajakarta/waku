@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type DragEvent, type MouseEvent, type WheelEvent } from 'react';
 import {
   Search,
   RefreshCw,
@@ -15,12 +15,51 @@ import {
   Copy,
   Menu,
   Check,
+  Plus,
+  Tag,
 } from 'lucide-react';
-import type { ChatItem, UserDevice } from '../types/wa';
-import { formatChatTime, formatJidLabel } from '../lib/api';
+import type { ChatItem, ContactLabelItem, UserDevice } from '../types/wa';
+import { api, formatChatTime, formatJidLabel, normalizePhoneNumber } from '../lib/api';
 import { Avatar } from './Avatar';
 
-type FilterTab = 'all' | 'unread' | 'direct' | 'groups' | 'newsletters' | 'archived';
+type BuiltinFilterTab = 'all' | 'unread' | 'direct' | 'groups' | 'newsletters' | 'archived';
+type FilterTab = BuiltinFilterTab | `label:${string}`;
+
+const DEFAULT_BAR_TABS: FilterTab[] = ['all', 'unread', 'groups'];
+
+function loadBarTabs(deviceId: string | undefined): FilterTab[] {
+  if (!deviceId) return DEFAULT_BAR_TABS;
+  try {
+    const raw = window.localStorage.getItem(`waku_chat_bar_tabs_v1:${deviceId}`);
+    if (!raw) return DEFAULT_BAR_TABS;
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return DEFAULT_BAR_TABS;
+    const valid = parsed.filter(
+      (item): item is FilterTab =>
+        typeof item === 'string' &&
+        (item === 'all' ||
+          item === 'unread' ||
+          item === 'groups' ||
+          item.startsWith('label:'))
+    );
+    // Ensure required core tabs exist
+    for (const core of DEFAULT_BAR_TABS) {
+      if (!valid.includes(core)) valid.unshift(core);
+    }
+    return valid;
+  } catch {
+    return DEFAULT_BAR_TABS;
+  }
+}
+
+function saveBarTabs(deviceId: string | undefined, tabs: FilterTab[]): void {
+  if (!deviceId) return;
+  try {
+    window.localStorage.setItem(`waku_chat_bar_tabs_v1:${deviceId}`, JSON.stringify(tabs));
+  } catch {
+    // ignore storage quota errors
+  }
+}
 
 interface ChatContextMenuState {
   chat: ChatItem;
@@ -42,6 +81,8 @@ interface ChatSidebarProps {
   searchQuery: string;
   onSearchChange: (q: string) => void;
   onRefresh: () => void;
+  labelsRefreshKey?: number;
+  onOpenLabels?: () => void;
 }
 
 export function ChatSidebar({
@@ -55,21 +96,102 @@ export function ChatSidebar({
   searchQuery,
   onSearchChange,
   onRefresh,
+  labelsRefreshKey = 0,
+  onOpenLabels,
 }: ChatSidebarProps) {
   const [filterTab, setFilterTab] = useState<FilterTab>('all');
+  const [barTabs, setBarTabs] = useState<FilterTab[]>(() =>
+    loadBarTabs(activeDevice?.gowaDeviceId)
+  );
+  const [draggedTab, setDraggedTab] = useState<FilterTab | null>(null);
+  const [dragOverTab, setDragOverTab] = useState<FilterTab | null>(null);
+  const [crmLabels, setCrmLabels] = useState<ContactLabelItem[]>([]);
+  const [labelMembers, setLabelMembers] = useState<Map<string, Set<string>>>(() => new Map());
+  const [showAddLabelMenu, setShowAddLabelMenu] = useState(false);
   const [showMoreFilters, setShowMoreFilters] = useState(false);
   const [contextMenu, setContextMenu] = useState<ChatContextMenuState | null>(null);
+  const tabScrollRef = useRef<HTMLDivElement | null>(null);
+  const addLabelRef = useRef<HTMLDivElement | null>(null);
   const moreFiltersRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
-    if (!showMoreFilters) return;
+    setBarTabs(loadBarTabs(activeDevice?.gowaDeviceId));
+    setFilterTab('all');
+  }, [activeDevice?.gowaDeviceId]);
+
+  useEffect(() => {
+    if (!activeDevice) {
+      setCrmLabels([]);
+      setLabelMembers(new Map());
+      return;
+    }
+    let cancelled = false;
+    Promise.all([
+      api.listLabels(activeDevice.gowaDeviceId),
+      api.listCrmContacts(activeDevice.gowaDeviceId),
+    ])
+      .then(([labelsRes, contactsRes]) => {
+        if (cancelled) return;
+        setCrmLabels(labelsRes.labels ?? []);
+        const map = new Map<string, Set<string>>();
+        for (const contact of contactsRes.contacts ?? []) {
+          const phone = normalizePhoneNumber(contact.jid);
+          for (const lbl of contact.labels ?? []) {
+            let set = map.get(lbl.id);
+            if (!set) {
+              set = new Set<string>();
+              map.set(lbl.id, set);
+            }
+            set.add(contact.jid);
+            if (phone) set.add(phone);
+          }
+        }
+        setLabelMembers(map);
+      })
+      .catch(() => undefined);
+
+    return () => {
+      cancelled = true;
+    };
+  }, [activeDevice, labelsRefreshKey]);
+
+  const labelById = useMemo(
+    () => new Map(crmLabels.map((l) => [l.id, l])),
+    [crmLabels]
+  );
+
+  // Visible bar tabs (filter out deleted labels while keeping order)
+  const visibleBarTabs = useMemo(
+    () =>
+      barTabs.filter((t) => {
+        if (!t.startsWith('label:')) return true;
+        return labelById.has(t.slice(6));
+      }),
+    [barTabs, labelById]
+  );
+
+  useEffect(() => {
+    if (filterTab.startsWith('label:') && crmLabels.length > 0 && !labelById.has(filterTab.slice(6))) {
+      setFilterTab('all');
+    }
+  }, [filterTab, crmLabels.length, labelById]);
+
+  useEffect(() => {
+    if (!showMoreFilters && !showAddLabelMenu) return;
     const onPointerDown = (e: globalThis.MouseEvent): void => {
-      if (moreFiltersRef.current && !moreFiltersRef.current.contains(e.target as Node)) {
+      const target = e.target as Node;
+      if (showMoreFilters && moreFiltersRef.current && !moreFiltersRef.current.contains(target)) {
         setShowMoreFilters(false);
+      }
+      if (showAddLabelMenu && addLabelRef.current && !addLabelRef.current.contains(target)) {
+        setShowAddLabelMenu(false);
       }
     };
     const onKeyDown = (e: globalThis.KeyboardEvent): void => {
-      if (e.key === 'Escape') setShowMoreFilters(false);
+      if (e.key === 'Escape') {
+        setShowMoreFilters(false);
+        setShowAddLabelMenu(false);
+      }
     };
     window.addEventListener('mousedown', onPointerDown);
     window.addEventListener('keydown', onKeyDown);
@@ -77,7 +199,82 @@ export function ChatSidebar({
       window.removeEventListener('mousedown', onPointerDown);
       window.removeEventListener('keydown', onKeyDown);
     };
-  }, [showMoreFilters]);
+  }, [showMoreFilters, showAddLabelMenu]);
+
+  function handleToggleLabelTab(labelId: string): void {
+    const tabId: FilterTab = `label:${labelId}`;
+    setBarTabs((prev) => {
+      const exists = prev.includes(tabId);
+      const next = exists ? prev.filter((t) => t !== tabId) : [...prev, tabId];
+      saveBarTabs(activeDevice?.gowaDeviceId, next);
+      if (exists && filterTab === tabId) {
+        setFilterTab('all');
+      } else if (!exists) {
+        setFilterTab(tabId);
+        window.setTimeout(() => {
+          if (tabScrollRef.current) {
+            tabScrollRef.current.scrollTo({
+              left: tabScrollRef.current.scrollWidth,
+              behavior: 'smooth',
+            });
+          }
+        }, 30);
+      }
+      return next;
+    });
+  }
+
+  function handleTabDragStart(e: DragEvent<HTMLButtonElement>, tabId: FilterTab): void {
+    setDraggedTab(tabId);
+    e.dataTransfer.effectAllowed = 'move';
+    try {
+      e.dataTransfer.setData('text/plain', tabId);
+    } catch {
+      // ignore
+    }
+  }
+
+  function handleTabDragOver(e: DragEvent<HTMLButtonElement>, targetId: FilterTab): void {
+    if (!draggedTab || draggedTab === targetId) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'move';
+    if (dragOverTab !== targetId) {
+      setDragOverTab(targetId);
+    }
+  }
+
+  function handleTabDrop(e: DragEvent<HTMLButtonElement>, targetId: FilterTab): void {
+    e.preventDefault();
+    const sourceId = draggedTab;
+    setDraggedTab(null);
+    setDragOverTab(null);
+    if (!sourceId || sourceId === targetId) return;
+
+    setBarTabs((prev) => {
+      const fromIdx = prev.indexOf(sourceId);
+      const toIdx = prev.indexOf(targetId);
+      if (fromIdx === -1 || toIdx === -1) return prev;
+      const next = [...prev];
+      const [moved] = next.splice(fromIdx, 1);
+      if (!moved) return prev;
+      next.splice(toIdx, 0, moved);
+      saveBarTabs(activeDevice?.gowaDeviceId, next);
+      return next;
+    });
+  }
+
+  function handleTabDragEnd(): void {
+    setDraggedTab(null);
+    setDragOverTab(null);
+  }
+
+  function handleTabWheel(e: WheelEvent<HTMLDivElement>): void {
+    const el = tabScrollRef.current;
+    if (!el || el.scrollWidth <= el.clientWidth) return;
+    if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+      el.scrollLeft += e.deltaY;
+    }
+  }
 
   useEffect(() => {
     if (!contextMenu) return;
@@ -114,9 +311,15 @@ export function ChatSidebar({
       if (filterTab === 'groups') return chat.jid.endsWith('@g.us');
       if (filterTab === 'newsletters') return chat.jid.endsWith('@newsletter');
       if (filterTab === 'direct') return chat.jid.endsWith('@s.whatsapp.net');
+      if (filterTab.startsWith('label:')) {
+        const members = labelMembers.get(filterTab.slice(6));
+        if (!members || members.size === 0) return false;
+        const phone = normalizePhoneNumber(chat.jid);
+        return members.has(chat.jid) || (phone.length > 0 && members.has(phone));
+      }
       return true;
     });
-  }, [chats, filterTab]);
+  }, [chats, filterTab, labelMembers]);
 
   function handleChatContextMenu(e: MouseEvent<HTMLButtonElement>, chat: ChatItem): void {
     e.preventDefault();
@@ -173,46 +376,206 @@ export function ChatSidebar({
         </div>
 
         <div className="flex items-center gap-1 flex-nowrap">
-          {(
-            [
-              { id: 'all', label: 'Semua' },
-              { id: 'unread', label: 'Unread' },
-              { id: 'groups', label: 'Grup' },
-            ] as const
-          ).map((tab) => {
-            const active = filterTab === tab.id;
-            return (
+          {/* Scrollable & Reorderable Tabs */}
+          <div
+            ref={tabScrollRef}
+            onWheel={handleTabWheel}
+            className="flex-1 min-w-0 flex items-center gap-1 flex-nowrap overflow-x-auto no-scrollbar py-0.5"
+          >
+            {visibleBarTabs.map((tabId) => {
+              const active = filterTab === tabId;
+              const isLabelTab = tabId.startsWith('label:');
+              const labelObj = isLabelTab ? labelById.get(tabId.slice(6)) : undefined;
+              const labelText =
+                tabId === 'all'
+                  ? 'Semua'
+                  : tabId === 'unread'
+                    ? 'Unread'
+                    : tabId === 'groups'
+                      ? 'Grup'
+                      : labelObj?.name ?? '';
+
+              if (!labelText) return null;
+
+              const isDragTarget = dragOverTab === tabId && draggedTab !== tabId;
+
+              return (
+                <button
+                  key={tabId}
+                  type="button"
+                  draggable
+                  onDragStart={(e) => handleTabDragStart(e, tabId)}
+                  onDragOver={(e) => handleTabDragOver(e, tabId)}
+                  onDrop={(e) => handleTabDrop(e, tabId)}
+                  onDragEnd={handleTabDragEnd}
+                  onClick={() => {
+                    setFilterTab(tabId);
+                    setShowMoreFilters(false);
+                    setShowAddLabelMenu(false);
+                  }}
+                  title={
+                    isLabelTab
+                      ? `Label: ${labelText} (seret untuk geser posisi)`
+                      : `${labelText} (seret untuk geser posisi)`
+                  }
+                  style={
+                    isLabelTab && active && labelObj
+                      ? { backgroundColor: labelObj.color, borderColor: labelObj.color }
+                      : undefined
+                  }
+                  className={`px-2 py-1 rounded-md text-[11px] font-medium transition cursor-pointer inline-flex items-center gap-1 border whitespace-nowrap shrink-0 select-none ${
+                    active
+                      ? isLabelTab
+                        ? 'text-white shadow-xs'
+                        : 'bg-[var(--primary)] text-white border-[var(--primary)] shadow-xs'
+                      : 'bg-[var(--bg-subtle)] text-[var(--text-secondary)] border-transparent hover:border-[var(--border-default)] hover:text-[var(--text-primary)]'
+                  } ${draggedTab === tabId ? 'opacity-50' : ''} ${
+                    isDragTarget ? 'ring-2 ring-[var(--primary)]/50' : ''
+                  }`}
+                >
+                  {isLabelTab && labelObj && (
+                    <span
+                      className="h-2 w-2 rounded-full shrink-0"
+                      style={{ backgroundColor: active ? '#ffffff' : labelObj.color }}
+                    />
+                  )}
+                  <span className="max-w-[92px] truncate">{labelText}</span>
+                  {tabId === 'unread' && unreadTotal > 0 && (
+                    <span
+                      className={`h-3.5 min-w-3.5 px-1 rounded-full text-[10px] font-semibold tabular-nums flex items-center justify-center ${
+                        active
+                          ? 'bg-white/20 text-white'
+                          : 'bg-[#10b981] text-white shadow-[0_0_6px_rgba(16,185,129,0.7)]'
+                      }`}
+                    >
+                      {unreadTotal}
+                    </span>
+                  )}
+                  {isLabelTab && (
+                    <span
+                      role="button"
+                      tabIndex={-1}
+                      aria-label={`Hapus tab ${labelText}`}
+                      title={`Hapus tab ${labelText}`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleToggleLabelTab(tabId.slice(6));
+                      }}
+                      className={`ml-0.5 rounded-full p-0.5 transition ${
+                        active
+                          ? 'hover:bg-white/20 text-white/85 hover:text-white'
+                          : 'hover:bg-[var(--bg-hover)] text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                      }`}
+                    >
+                      <X className="h-2.5 w-2.5" />
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Add Label Tab (+) Button */}
+          {activeDevice && (
+            <div ref={addLabelRef} className="relative shrink-0">
               <button
-                key={tab.id}
                 type="button"
                 onClick={() => {
-                  setFilterTab(tab.id);
+                  setShowAddLabelMenu((v) => !v);
                   setShowMoreFilters(false);
                 }}
-                className={`px-2 py-1 rounded-md text-[11px] font-medium transition cursor-pointer inline-flex items-center gap-1 border whitespace-nowrap ${
-                  active
-                    ? 'bg-[var(--primary)] text-white border-[var(--primary)] shadow-xs'
+                aria-label="Tambah tab dari label"
+                aria-expanded={showAddLabelMenu}
+                title="Tambah tab dari Kontak & Label"
+                className={`p-1 rounded-md text-[11px] font-medium transition cursor-pointer inline-flex items-center justify-center border ${
+                  showAddLabelMenu
+                    ? 'bg-[var(--primary-soft)] text-[var(--primary)] border-[var(--primary-border)]'
                     : 'bg-[var(--bg-subtle)] text-[var(--text-secondary)] border-transparent hover:border-[var(--border-default)] hover:text-[var(--text-primary)]'
                 }`}
               >
-                <span>{tab.label}</span>
-                {tab.id === 'unread' && unreadTotal > 0 && (
-                  <span
-                    className={`h-3.5 min-w-3.5 px-1 rounded-full text-[10px] font-semibold tabular-nums flex items-center justify-center ${
-                      active
-                        ? 'bg-white/20 text-white'
-                        : 'bg-[#10b981] text-white shadow-[0_0_6px_rgba(16,185,129,0.7)]'
-                    }`}
-                  >
-                    {unreadTotal}
-                  </span>
-                )}
+                <Plus className="h-3.5 w-3.5" />
               </button>
-            );
-          })}
+
+              {showAddLabelMenu && (
+                <div className="absolute right-0 mt-1 w-52 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-default)] shadow-xl py-1.5 z-30 text-xs">
+                  <div className="px-3 py-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)] flex items-center justify-between">
+                    <span className="inline-flex items-center gap-1">
+                      <Tag className="h-3 w-3 text-[var(--accent)]" />
+                      Tab dari Label
+                    </span>
+                    <span className="font-normal normal-case text-[10px]">Seret tab u/ geser</span>
+                  </div>
+                  {crmLabels.length === 0 ? (
+                    <div className="px-3 py-2 text-[11px] text-[var(--text-muted)] space-y-1.5">
+                      <p>Belum ada label di Kontak &amp; Label.</p>
+                      {onOpenLabels && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowAddLabelMenu(false);
+                            onOpenLabels();
+                          }}
+                          className="text-[11px] font-medium text-[var(--primary)] hover:underline cursor-pointer"
+                        >
+                          + Kelola Kontak &amp; Label
+                        </button>
+                      )}
+                    </div>
+                  ) : (
+                    <div className="max-h-56 overflow-y-auto py-0.5">
+                      {crmLabels.map((lbl) => {
+                        const tabId: FilterTab = `label:${lbl.id}`;
+                        const pinned = barTabs.includes(tabId);
+                        return (
+                          <button
+                            key={lbl.id}
+                            type="button"
+                            onClick={() => handleToggleLabelTab(lbl.id)}
+                            className={`w-full px-3 py-1.5 flex items-center justify-between gap-2 text-left transition cursor-pointer ${
+                              pinned
+                                ? 'bg-[var(--primary-soft)] text-[var(--primary)] font-medium'
+                                : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
+                            }`}
+                          >
+                            <span className="inline-flex items-center gap-2 min-w-0">
+                              <span
+                                className="h-2.5 w-2.5 rounded-full shrink-0"
+                                style={{ backgroundColor: lbl.color }}
+                              />
+                              <span className="truncate">{lbl.name}</span>
+                            </span>
+                            <span className="inline-flex items-center gap-1.5 shrink-0">
+                              {typeof lbl.contactCount === 'number' && (
+                                <span className="text-[10px] text-[var(--text-muted)] tabular-nums">
+                                  {lbl.contactCount}
+                                </span>
+                              )}
+                              {pinned && <Check className="h-3.5 w-3.5" />}
+                            </span>
+                          </button>
+                        );
+                      })}
+                      {onOpenLabels && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowAddLabelMenu(false);
+                            onOpenLabels();
+                          }}
+                          className="w-full mt-1 pt-1.5 px-3 pb-1 border-t border-[var(--border-default)] text-left text-[11px] text-[var(--primary)] hover:underline cursor-pointer"
+                        >
+                          Kelola label di Kontak &amp; Label...
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
 
           {/* Overflow 3-bar Filter Menu */}
-          <div ref={moreFiltersRef} className="relative ml-auto">
+          <div ref={moreFiltersRef} className="relative shrink-0">
             {(() => {
               const moreOptions = [
                 { id: 'direct' as const, label: 'Kontak', Icon: User },
@@ -224,7 +587,10 @@ export function ChatSidebar({
                 <>
                   <button
                     type="button"
-                    onClick={() => setShowMoreFilters((v) => !v)}
+                    onClick={() => {
+                      setShowMoreFilters((v) => !v);
+                      setShowAddLabelMenu(false);
+                    }}
                     aria-label="Filter lainnya"
                     aria-expanded={showMoreFilters}
                     title="Filter lainnya (Kontak, Newsletter, Arsip)"
