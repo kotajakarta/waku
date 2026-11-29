@@ -332,15 +332,15 @@ export function createGowaClient(config: GowaClientConfig): GowaClient {
     },
 
     async getContacts(deviceId): Promise<unknown> {
-      return requestJson('/user/my/contacts', { deviceId });
+      return requestJson('/user/my/contacts', { deviceId, timeoutMs: 10_000 });
     },
 
     async getGroups(deviceId): Promise<unknown> {
-      return requestJson('/user/my/groups', { deviceId });
+      return requestJson('/user/my/groups', { deviceId, timeoutMs: 10_000 });
     },
 
     async getNewsletters(deviceId): Promise<unknown> {
-      return requestJson('/user/my/newsletters', { deviceId });
+      return requestJson('/user/my/newsletters', { deviceId, timeoutMs: 10_000 });
     },
 
     async getAvatar(deviceId, phone): Promise<unknown> {
@@ -349,11 +349,18 @@ export function createGowaClient(config: GowaClientConfig): GowaClient {
       if (cached && cached.expiresAt > Date.now()) {
         return cached.data;
       }
-      const data = await requestJson(`/user/avatar?phone=${encodeURIComponent(phone)}`, {
-        deviceId,
-      });
-      avatarCache.set(key, { expiresAt: Date.now() + 10 * 60 * 1000, data });
-      return data;
+      try {
+        const data = await requestJson(`/user/avatar?phone=${encodeURIComponent(phone)}`, {
+          deviceId,
+          timeoutMs: 5_000,
+        });
+        avatarCache.set(key, { expiresAt: Date.now() + 10 * 60 * 1000, data });
+        return data;
+      } catch {
+        const fallback = { url: '' };
+        avatarCache.set(key, { expiresAt: Date.now() + 2 * 60 * 1000, data: fallback });
+        return fallback;
+      }
     },
 
     async updateAvatar(deviceId, payload): Promise<unknown> {

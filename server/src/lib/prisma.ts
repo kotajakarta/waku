@@ -212,6 +212,13 @@ const SQLITE_DDL_STATEMENTS: string[] = [
 
 export async function initDatabase(prisma: PrismaClient): Promise<void> {
   if (!isSqliteDatabaseUrl()) return;
+  await prisma.$executeRawUnsafe('PRAGMA foreign_keys = ON;');
+  const existing = (await prisma.$queryRawUnsafe(
+    `SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'gowa_servers' LIMIT 1;`
+  )) as Array<{ name?: string }>;
+  if (Array.isArray(existing) && existing.length > 0) {
+    return;
+  }
   for (const sql of SQLITE_DDL_STATEMENTS) {
     await prisma.$executeRawUnsafe(sql);
   }

@@ -85,6 +85,7 @@ export function createWaRouter(
   const requireSendAccess = createRequireDeviceAccess(prisma, { requireSend: true });
 
   const directoryCache = new Map<string, { expiresAt: number; names: Map<string, string> }>();
+  const directoryInFlight = new Map<string, Promise<Map<string, string>>>();
   const lastOutgoingAt = new Map<string, number>();
 
   function recordOutgoingRead(userId: string, deviceDbId: string, chatJid: string): void {
@@ -117,73 +118,103 @@ export function createWaRouter(
       .catch(() => undefined);
   }
 
+  function refreshNameDirectory(deviceId: string): Promise<Map<string, string>> {
+    const existing = directoryInFlight.get(deviceId);
+    if (existing) return existing;
+
+    const promise = (async (): Promise<Map<string, string>> => {
+      const names = new Map<string, string>();
+      const [contactsRes, groupsRes, newslettersRes] = await Promise.allSettled([
+        gowa.getContacts(deviceId),
+        gowa.getGroups(deviceId),
+        gowa.getNewsletters ? gowa.getNewsletters(deviceId) : Promise.resolve({ data: [] }),
+      ]);
+
+      if (contactsRes.status === 'fulfilled') {
+        const data = (contactsRes.value as { data?: Array<{ jid?: string; name?: string }> })?.data;
+        if (Array.isArray(data)) {
+          for (const c of data) {
+            if (c.jid && c.name) {
+              const clean = normalizeDisplayName(c.name);
+              if (clean) names.set(c.jid, clean);
+            }
+          }
+        }
+      }
+
+      if (groupsRes.status === 'fulfilled') {
+        const data = (groupsRes.value as { data?: Array<{ JID?: string; jid?: string; Name?: string; name?: string }> })?.data;
+        if (Array.isArray(data)) {
+          for (const g of data) {
+            const jid = g.JID || g.jid;
+            const name = g.Name || g.name;
+            if (jid && name) {
+              const clean = normalizeDisplayName(name);
+              if (clean) names.set(jid, clean);
+            }
+          }
+        }
+      }
+
+      if (newslettersRes.status === 'fulfilled') {
+        const data = (
+          newslettersRes.value as {
+            data?: Array<{
+              id?: string;
+              jid?: string;
+              name?: string;
+              thread_metadata?: { name?: { text?: string } };
+            }>;
+          }
+        )?.data;
+        if (Array.isArray(data)) {
+          for (const n of data) {
+            const jid = n.id || n.jid;
+            const name = n.thread_metadata?.name?.text || n.name;
+            if (jid && name) {
+              const clean = normalizeDisplayName(name);
+              if (clean) names.set(jid, clean);
+            }
+          }
+        }
+      }
+
+      directoryCache.set(deviceId, {
+        expiresAt: Date.now() + 5 * 60 * 1000,
+        names,
+      });
+      return names;
+    })().finally(() => {
+      directoryInFlight.delete(deviceId);
+    });
+
+    directoryInFlight.set(deviceId, promise);
+    return promise;
+  }
+
   async function getNameDirectory(deviceId: string): Promise<Map<string, string>> {
     const cached = directoryCache.get(deviceId);
-    if (cached && cached.expiresAt > Date.now()) {
+    if (cached) {
+      if (cached.expiresAt <= Date.now()) {
+        // Stale-while-revalidate: return cached names immediately, refresh in background
+        void refreshNameDirectory(deviceId).catch(() => undefined);
+      }
       return cached.names;
     }
 
-    const names = new Map<string, string>();
-    const [contactsRes, groupsRes, newslettersRes] = await Promise.allSettled([
-      gowa.getContacts(deviceId),
-      gowa.getGroups(deviceId),
-      gowa.getNewsletters ? gowa.getNewsletters(deviceId) : Promise.resolve({ data: [] }),
-    ]);
-
-    if (contactsRes.status === 'fulfilled') {
-      const data = (contactsRes.value as { data?: Array<{ jid?: string; name?: string }> })?.data;
-      if (Array.isArray(data)) {
-        for (const c of data) {
-          if (c.jid && c.name) {
-            const clean = normalizeDisplayName(c.name);
-            if (clean) names.set(c.jid, clean);
-          }
-        }
-      }
+    // Cold cache: wait briefly (max 1.2s) so chats/messages never stall on slow upstream directory
+    const refreshPromise = refreshNameDirectory(deviceId);
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    try {
+      return await Promise.race([
+        refreshPromise,
+        new Promise<Map<string, string>>((resolve) => {
+          timer = setTimeout(() => resolve(new Map()), 1200);
+        }),
+      ]);
+    } finally {
+      if (timer) clearTimeout(timer);
     }
-
-    if (groupsRes.status === 'fulfilled') {
-      const data = (groupsRes.value as { data?: Array<{ JID?: string; jid?: string; Name?: string; name?: string }> })?.data;
-      if (Array.isArray(data)) {
-        for (const g of data) {
-          const jid = g.JID || g.jid;
-          const name = g.Name || g.name;
-          if (jid && name) {
-            const clean = normalizeDisplayName(name);
-            if (clean) names.set(jid, clean);
-          }
-        }
-      }
-    }
-
-    if (newslettersRes.status === 'fulfilled') {
-      const data = (
-        newslettersRes.value as {
-          data?: Array<{
-            id?: string;
-            jid?: string;
-            name?: string;
-            thread_metadata?: { name?: { text?: string } };
-          }>;
-        }
-      )?.data;
-      if (Array.isArray(data)) {
-        for (const n of data) {
-          const jid = n.id || n.jid;
-          const name = n.thread_metadata?.name?.text || n.name;
-          if (jid && name) {
-            const clean = normalizeDisplayName(name);
-            if (clean) names.set(jid, clean);
-          }
-        }
-      }
-    }
-
-    directoryCache.set(deviceId, {
-      expiresAt: Date.now() + 5 * 60 * 1000,
-      names,
-    });
-    return names;
   }
 
   router.use(requireAuth);

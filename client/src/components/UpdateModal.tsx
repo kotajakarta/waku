@@ -147,7 +147,7 @@ export function UpdateModal({
       ? 'Menyimpan & mengenkripsi database sebelum restart...'
       : progress?.stage === 'restarting'
         ? 'Memasang versi baru & membuka ulang WAKU...'
-        : `Mengunduh waku.exe (${progress?.percent ?? 0}%)${
+        : `Mengunduh pembaruan WAKU (${progress?.percent ?? 0}%)${
             progress?.totalBytes
               ? ` — ${formatMb(progress.downloadedBytes)} / ${formatMb(progress.totalBytes)}`
               : ''
@@ -228,8 +228,8 @@ export function UpdateModal({
                   </div>
                   <p className="text-[var(--text-secondary)] leading-relaxed">
                     Unduhan berjalan di latar belakang sehingga aplikasi tetap dapat digunakan
-                    normal. Setelah selesai, notifikasi akan muncul untuk restart dan mengganti{' '}
-                    <code>waku.exe</code> secara aman.
+                    normal. Sebelum restart, vault database otomatis dikunci dan dibackup secara
+                    aman.
                   </p>
                 </div>
               )}

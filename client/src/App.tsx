@@ -103,10 +103,18 @@ export function App() {
 
   const prevChatTimesRef = useRef<Map<string, string>>(new Map());
   const selectedChatJidRef = useRef<string | null>(null);
+  const activeDeviceIdRef = useRef<string | null>(null);
   const lastReadMessageIdRef = useRef<Map<string, string>>(new Map());
   const recentlySentAtRef = useRef<Map<string, number>>(new Map());
   const recentlyReadAtRef = useRef<Map<string, { at: number; lastMsgTime: string }>>(new Map());
+  const messagesCacheRef = useRef<
+    Map<string, { messages: MessageItem[]; senderMap: SenderAgentMap; hasMore: boolean }>
+  >(new Map());
+  const messagesAbortRef = useRef<AbortController | null>(null);
+  const fetchChatsAndStatusRef = useRef<(silent?: boolean) => Promise<void>>(async () => undefined);
+  const fetchMessagesRef = useRef<(silent?: boolean) => Promise<void>>(async () => undefined);
   selectedChatJidRef.current = selectedChat?.jid ?? null;
+  activeDeviceIdRef.current = activeDevice?.gowaDeviceId ?? null;
 
   useEffect(() => {
     if (user) {
@@ -319,26 +327,82 @@ export function App() {
   );
 
   const PAGE_SIZE = 60;
+  const MAX_CACHED_CHATS = 40;
+
+  const updateMessagesCache = useCallback(
+    (
+      deviceId: string,
+      chatJid: string,
+      entry: { messages: MessageItem[]; senderMap: SenderAgentMap; hasMore: boolean }
+    ): void => {
+      const key = `${deviceId}:${chatJid}`;
+      const cache = messagesCacheRef.current;
+      if (cache.has(key)) {
+        cache.delete(key);
+      }
+      cache.set(key, entry);
+      if (cache.size > MAX_CACHED_CHATS) {
+        const oldestKey = cache.keys().next().value;
+        if (oldestKey) cache.delete(oldestKey);
+      }
+    },
+    []
+  );
 
   const fetchMessages = useCallback(
     async (silent = false): Promise<void> => {
-      if (!activeDevice || !selectedChat) {
+      const reqDeviceId = activeDevice?.gowaDeviceId ?? null;
+      const reqJid = selectedChat?.jid ?? null;
+      if (!reqDeviceId || !reqJid) {
+        messagesAbortRef.current?.abort();
+        messagesAbortRef.current = null;
         setMessages([]);
         setSenderMap({});
         setHasMoreMessages(false);
+        setMessagesLoading(false);
         return;
       }
-      if (!silent) setMessagesLoading(true);
+
+      const cacheKey = `${reqDeviceId}:${reqJid}`;
+      const hasCached = messagesCacheRef.current.has(cacheKey);
+      let controller: AbortController | null = null;
+
+      if (!silent) {
+        messagesAbortRef.current?.abort();
+        controller = new AbortController();
+        messagesAbortRef.current = controller;
+        if (!hasCached) {
+          setMessagesLoading(true);
+        }
+      }
+
       try {
-        const res = await api.getMessages(activeDevice.gowaDeviceId, selectedChat.jid, {
-          limit: PAGE_SIZE,
-          offset: 0,
-        });
+        const res = await api.getMessages(
+          reqDeviceId,
+          reqJid,
+          {
+            limit: PAGE_SIZE,
+            offset: 0,
+          },
+          { signal: controller?.signal }
+        );
+
+        // Ignore stale response if user already switched chat or device
+        if (activeDeviceIdRef.current !== reqDeviceId || selectedChatJidRef.current !== reqJid) {
+          return;
+        }
+
         const incoming = res.results?.data ?? [];
         const total = res.results?.pagination?.total ?? incoming.length;
+        const incomingSenderMap = res.senderMap ?? {};
+
+        let nextMessages: MessageItem[] = incoming;
+        let nextSenderMap: SenderAgentMap = incomingSenderMap;
+        let nextHasMore = total > incoming.length;
 
         setMessages((prev) => {
           if (!silent) {
+            nextMessages = incoming;
             return incoming;
           }
           // Preserve older paginated messages while merging fresh head page & clearing resolved optimistic bubbles
@@ -349,68 +413,147 @@ export function App() {
             }
           }
           for (const m of incoming) byId.set(m.id, m);
-          return Array.from(byId.values());
+          nextMessages = Array.from(byId.values());
+          return nextMessages;
         });
-        setSenderMap((prev) => (silent ? { ...prev, ...(res.senderMap ?? {}) } : (res.senderMap ?? {})));
-        setHasMoreMessages((prev) => (silent ? prev || total > incoming.length : total > incoming.length));
+        setSenderMap((prev) => {
+          nextSenderMap = silent ? { ...prev, ...incomingSenderMap } : incomingSenderMap;
+          return nextSenderMap;
+        });
+        setHasMoreMessages((prev) => {
+          nextHasMore = silent ? prev || total > incoming.length : total > incoming.length;
+          return nextHasMore;
+        });
+
+        updateMessagesCache(reqDeviceId, reqJid, {
+          messages: nextMessages,
+          senderMap: nextSenderMap,
+          hasMore: nextHasMore,
+        });
 
         // Auto mark latest incoming message as read on WhatsApp
         const latestIncoming = [...incoming]
           .filter((m) => !m.is_from_me)
           .sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime())[0];
         if (latestIncoming && !document.hidden) {
-          const readKey = `${activeDevice.gowaDeviceId}:${selectedChat.jid}`;
+          const readKey = `${reqDeviceId}:${reqJid}`;
           if (lastReadMessageIdRef.current.get(readKey) !== latestIncoming.id) {
             lastReadMessageIdRef.current.set(readKey, latestIncoming.id);
             void api
-              .markMessageRead(activeDevice.gowaDeviceId, latestIncoming.id, selectedChat.jid)
+              .markMessageRead(reqDeviceId, latestIncoming.id, reqJid)
               .catch(() => undefined);
           }
         }
-      } catch {
+      } catch (err) {
+        if (err instanceof DOMException && err.name === 'AbortError') {
+          return;
+        }
         // Keep previous messages on transient glitch
       } finally {
-        if (!silent) setMessagesLoading(false);
+        if (
+          !silent &&
+          activeDeviceIdRef.current === reqDeviceId &&
+          selectedChatJidRef.current === reqJid
+        ) {
+          setMessagesLoading(false);
+        }
       }
     },
-    [activeDevice, selectedChat]
+    [activeDevice?.gowaDeviceId, selectedChat?.jid, updateMessagesCache]
   );
 
   const handleLoadOlderMessages = useCallback(async (): Promise<void> => {
-    if (!activeDevice || !selectedChat || loadingOlder || !hasMoreMessages) return;
+    const reqDeviceId = activeDevice?.gowaDeviceId ?? null;
+    const reqJid = selectedChat?.jid ?? null;
+    if (!reqDeviceId || !reqJid || loadingOlder || !hasMoreMessages) return;
     setLoadingOlder(true);
     try {
       const offset = messages.length;
-      const res = await api.getMessages(activeDevice.gowaDeviceId, selectedChat.jid, {
+      const res = await api.getMessages(reqDeviceId, reqJid, {
         limit: PAGE_SIZE,
         offset,
       });
+      if (activeDeviceIdRef.current !== reqDeviceId || selectedChatJidRef.current !== reqJid) {
+        return;
+      }
       const older = res.results?.data ?? [];
       const total = res.results?.pagination?.total ?? 0;
+      const nextHasMore = older.length >= PAGE_SIZE && offset + older.length < total;
+      let mergedMessages: MessageItem[] = [];
+      let mergedSenderMap: SenderAgentMap = {};
       setMessages((prev) => {
         const byId = new Map<string, MessageItem>();
         for (const m of older) byId.set(m.id, m);
         for (const m of prev) byId.set(m.id, m);
-        return Array.from(byId.values());
+        mergedMessages = Array.from(byId.values());
+        return mergedMessages;
       });
-      setSenderMap((prev) => ({ ...(res.senderMap ?? {}), ...prev }));
-      setHasMoreMessages(older.length >= PAGE_SIZE && offset + older.length < total);
+      setSenderMap((prev) => {
+        mergedSenderMap = { ...(res.senderMap ?? {}), ...prev };
+        return mergedSenderMap;
+      });
+      setHasMoreMessages(nextHasMore);
+      updateMessagesCache(reqDeviceId, reqJid, {
+        messages: mergedMessages,
+        senderMap: mergedSenderMap,
+        hasMore: nextHasMore,
+      });
     } catch {
       // ignore transient error
     } finally {
-      setLoadingOlder(false);
+      if (activeDeviceIdRef.current === reqDeviceId && selectedChatJidRef.current === reqJid) {
+        setLoadingOlder(false);
+      }
     }
-  }, [activeDevice, selectedChat, loadingOlder, hasMoreMessages, messages.length]);
+  }, [
+    activeDevice?.gowaDeviceId,
+    selectedChat?.jid,
+    loadingOlder,
+    hasMoreMessages,
+    messages.length,
+    updateMessagesCache,
+  ]);
+
+  fetchChatsAndStatusRef.current = fetchChatsAndStatus;
+  fetchMessagesRef.current = fetchMessages;
 
   useEffect(() => {
     void fetchChatsAndStatus(false);
   }, [fetchChatsAndStatus]);
 
+  // Immediately clear or restore cached messages when switching chat so stale contact's messages never flash
   useEffect(() => {
-    void fetchMessages(false);
-  }, [fetchMessages]);
+    const devId = activeDevice?.gowaDeviceId ?? null;
+    const jid = selectedChat?.jid ?? null;
+    messagesAbortRef.current?.abort();
+    messagesAbortRef.current = null;
+    setLoadingOlder(false);
 
-  // SSE real-time subscription + smart polling fallback
+    if (!devId || !jid) {
+      setMessages([]);
+      setSenderMap({});
+      setHasMoreMessages(false);
+      setMessagesLoading(false);
+      return;
+    }
+
+    const cached = messagesCacheRef.current.get(`${devId}:${jid}`);
+    if (cached) {
+      setMessages(cached.messages);
+      setSenderMap(cached.senderMap);
+      setHasMoreMessages(cached.hasMore);
+      setMessagesLoading(false);
+    } else {
+      setMessages([]);
+      setSenderMap({});
+      setHasMoreMessages(false);
+      setMessagesLoading(true);
+    }
+
+    void fetchMessages(false);
+  }, [activeDevice?.gowaDeviceId, selectedChat?.jid, fetchMessages]);
+
+  // SSE real-time subscription + smart polling fallback (persistent across chat switches)
   useEffect(() => {
     if (!activeDevice || !user) return;
     const token = getStoredToken();
@@ -424,8 +567,10 @@ export function App() {
       if (sseDebounceTimer !== null) return;
       sseDebounceTimer = window.setTimeout(() => {
         sseDebounceTimer = null;
-        void fetchChatsAndStatus(true);
-        void fetchMessages(true);
+        void fetchChatsAndStatusRef.current(true);
+        if (selectedChatJidRef.current) {
+          void fetchMessagesRef.current(true);
+        }
       }, 350);
     });
 
@@ -435,8 +580,10 @@ export function App() {
 
     const interval = window.setInterval(() => {
       if (document.visibilityState === 'visible') {
-        void fetchChatsAndStatus(true);
-        if (selectedChat) void fetchMessages(true);
+        void fetchChatsAndStatusRef.current(true);
+        if (selectedChatJidRef.current) {
+          void fetchMessagesRef.current(true);
+        }
       }
     }, 5000);
 
@@ -445,7 +592,7 @@ export function App() {
       es.close();
       window.clearInterval(interval);
     };
-  }, [activeDevice, user, selectedChat, fetchChatsAndStatus, fetchMessages]);
+  }, [activeDevice?.gowaDeviceId, user?.id]);
 
   async function handleUpdateChatPref(
     chatJid: string,
@@ -551,6 +698,9 @@ export function App() {
 
   async function handleLogout(): Promise<void> {
     await api.logout().catch(() => undefined);
+    messagesAbortRef.current?.abort();
+    messagesAbortRef.current = null;
+    messagesCacheRef.current.clear();
     setStoredToken(null);
     setUser(null);
     setActiveDevice(null);
@@ -968,7 +1118,9 @@ export function App() {
               onRefreshMessages={() => void fetchMessages(false)}
               onOptimisticMessage={(tempMsg) => {
                 recentlySentAtRef.current.set(tempMsg.chat_jid, Date.now());
-                setMessages((prev) => [...prev, tempMsg]);
+                if (selectedChatJidRef.current === tempMsg.chat_jid) {
+                  setMessages((prev) => [...prev, tempMsg]);
+                }
               }}
               onOptimisticRevert={(tempId) => {
                 setMessages((prev) => prev.filter((m) => m.id !== tempId));

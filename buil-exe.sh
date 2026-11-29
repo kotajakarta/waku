@@ -74,20 +74,26 @@ JWT_SECRET=ganti_dengan_rahasia_minimal_32_karakter
 APP_ENCRYPTION_KEY=ganti_dengan_kunci_enkripsi_minimal_32_karakter
 EOF
 
-echo "==> [6/6] Packaging Aplikasi Desktop Windows 1 File Portable (waku.exe)..."
+echo "==> [6/6] Packaging Installer Desktop Windows (NSIS + Auto-Update)..."
 npm --prefix "$DESKTOP_DIR" run build:win
 
-# Salin .env.example langsung di sebelah waku.exe
+# Salin .env.example ke folder output
 cp "$DESKTOP_DIR/.env.example" "$DIST_WIN/.env.example"
+
+APP_VERSION="$(node -p "require('$DESKTOP_DIR/package.json').version")"
 
 echo ""
 echo "=========================================================="
-echo "  Build Aplikasi Desktop Windows Portable (WAKU) selesai!"
-echo "  File EXE tunggal : $DIST_WIN/waku.exe"
+echo "  Build Installer Desktop Windows (WAKU v$APP_VERSION) selesai!"
+echo "  Installer NSIS  : $DIST_WIN/WAKU-Setup-$APP_VERSION.exe"
+echo "  Metadata Update : $DIST_WIN/latest.yml"
+echo "  Delta Blockmap  : $DIST_WIN/WAKU-Setup-$APP_VERSION.exe.blockmap"
 echo ""
-echo "  Cara pakai di Windows:"
-echo "  1. Salin file waku.exe saja ke Windows"
-echo "  2. Klik ganda waku.exe"
-echo "  3. Saat pertama kali dibuka (tanpa data/.env), isi form Pengaturan"
-echo "     Database, Server GOWA, dan Buat Akun Admin langsung di aplikasi"
+echo "  Upload ke GitHub Releases (kotajakarta/waku) untuk auto-update:"
+echo "  - WAKU-Setup-$APP_VERSION.exe"
+echo "  - WAKU-Setup-$APP_VERSION.exe.blockmap"
+echo "  - latest.yml"
+echo ""
+echo "  Data & Database Vault disimpan terpisah & aman di:"
+echo "  %APPDATA%\\waku-desktop\\data (tidak tersentuh saat update/uninstall)"
 echo "=========================================================="

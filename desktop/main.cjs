@@ -15,9 +15,17 @@ const {
 } = require('./vault.cjs');
 const {
   checkLatestRelease,
+  compareSemver,
   downloadAndVerifyRelease,
   scheduleWindowsPortableReplace,
 } = require('./updater.cjs');
+
+let electronAutoUpdater = null;
+try {
+  ({ autoUpdater: electronAutoUpdater } = require('electron-updater'));
+} catch {
+  electronAutoUpdater = null;
+}
 
 let mainWindow = null;
 let serverProc = null;
@@ -27,6 +35,8 @@ let cachedReleaseInfo = null;
 let updateInProgress = false;
 let applyingUpdate = false;
 let readyUpdate = null;
+let nsisUpdateReady = null;
+let nsisUpdaterInitialized = false;
 let updateStatus = {
   stage: 'idle',
   percent: 0,
@@ -66,14 +76,14 @@ function waitForHealth(port, timeoutMs = 20000) {
         } else if (Date.now() - started > timeoutMs) {
           reject(new Error(`Server health returned ${res.statusCode}`));
         } else {
-          setTimeout(check, 250);
+          setTimeout(check, 80);
         }
       });
       req.on('error', () => {
         if (Date.now() - started > timeoutMs) {
           reject(new Error('Backend server gagal terhubung ke database dalam batas waktu.'));
         } else {
-          setTimeout(check, 250);
+          setTimeout(check, 80);
         }
       });
     };
@@ -126,6 +136,10 @@ function resolveUnpackedPath(relPath) {
   return path.join(__dirname, relPath);
 }
 
+function isPortableBuild() {
+  return Boolean(process.env.PORTABLE_EXECUTABLE_FILE);
+}
+
 function getLaunchDir() {
   return process.env.PORTABLE_EXECUTABLE_DIR || path.dirname(process.execPath);
 }
@@ -139,27 +153,43 @@ function isLaunchDirWritable() {
   }
 }
 
+function getUserDataSubdir() {
+  const dir = path.join(app.getPath('userData'), 'data');
+  fs.mkdirSync(dir, { recursive: true });
+  return dir;
+}
+
 function getPortableDataDir() {
+  // Untuk versi installer (NSIS), simpan data terpisah di %APPDATA%\waku-desktop\data
+  // agar tidak pernah tersentuh oleh proses update/uninstall NSIS.
+  if (!isPortableBuild()) {
+    return getUserDataSubdir();
+  }
   const portableDataDir = path.join(getLaunchDir(), 'data');
   try {
     fs.mkdirSync(portableDataDir, { recursive: true });
     fs.accessSync(portableDataDir, fs.constants.W_OK);
     return portableDataDir;
   } catch {
-    return app.getPath('userData');
+    return getUserDataSubdir();
   }
 }
 
-function resolveVaultDir() {
+function getDataDirCandidates() {
   const launchDir = getLaunchDir();
   const execDir = path.dirname(process.execPath);
-  const candidates = [path.join(launchDir, 'data')];
-  if (execDir !== launchDir) {
-    candidates.push(path.join(execDir, 'data'));
-  }
-  if (!isLaunchDirWritable()) {
-    candidates.push(app.getPath('userData'));
-  }
+  const userDataDir = app.getPath('userData');
+  const userDataSubdir = path.join(userDataDir, 'data');
+
+  const raw = isPortableBuild()
+    ? [path.join(launchDir, 'data'), path.join(execDir, 'data'), userDataSubdir, userDataDir]
+    : [userDataSubdir, userDataDir, path.join(launchDir, 'data'), path.join(execDir, 'data')];
+
+  return [...new Set(raw)];
+}
+
+function resolveVaultDir() {
+  const candidates = getDataDirCandidates();
   return (
     candidates.find(
       (dir) =>
@@ -172,16 +202,45 @@ function resolveVaultDir() {
 const CONFIG_MAGIC = Buffer.from('WAKU_CFG_V1\0', 'utf8');
 
 function resolveEncryptedConfigPath() {
-  const launchDir = getLaunchDir();
-  const execDir = path.dirname(process.execPath);
-  const candidates = [path.join(launchDir, 'data', 'config.enc')];
-  if (execDir !== launchDir) {
-    candidates.push(path.join(execDir, 'data', 'config.enc'));
-  }
-  if (!isLaunchDirWritable()) {
-    candidates.push(path.join(app.getPath('userData'), 'config.enc'));
-  }
+  const candidates = getDataDirCandidates().map((dir) => path.join(dir, 'config.enc'));
   return candidates.find((p) => fs.existsSync(p)) || null;
+}
+
+function backupVaultBeforeUpdate(vaultDir, currentVersion) {
+  if (!vaultDir || !fs.existsSync(vaultDir)) return null;
+  const filesToBackup = ['waku.db.enc', 'vault.meta.enc', 'config.enc'].filter((name) =>
+    fs.existsSync(path.join(vaultDir, name))
+  );
+  if (filesToBackup.length === 0) return null;
+
+  const safeVer = String(currentVersion || 'unknown').replace(/[^0-9A-Za-z._-]/g, '_');
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+  const backupsRoot = path.join(vaultDir, 'backups');
+  const backupDir = path.join(backupsRoot, `pre-update-v${safeVer}-${stamp}`);
+
+  try {
+    fs.mkdirSync(backupDir, { recursive: true });
+    for (const fileName of filesToBackup) {
+      fs.copyFileSync(path.join(vaultDir, fileName), path.join(backupDir, fileName));
+    }
+
+    // Simpan maksimal 3 backup pre-update terbaru agar ruang disk tetap terjaga
+    const existing = fs
+      .readdirSync(backupsRoot, { withFileTypes: true })
+      .filter((entry) => entry.isDirectory() && entry.name.startsWith('pre-update-'))
+      .map((entry) => {
+        const fullPath = path.join(backupsRoot, entry.name);
+        return { fullPath, mtimeMs: fs.statSync(fullPath).mtimeMs };
+      })
+      .sort((a, b) => b.mtimeMs - a.mtimeMs);
+
+    for (const stale of existing.slice(3)) {
+      fs.rmSync(stale.fullPath, { recursive: true, force: true });
+    }
+    return backupDir;
+  } catch {
+    return null;
+  }
 }
 
 function writeEncryptedConfig(targetPath, entries) {
@@ -219,14 +278,11 @@ function resolveEnvPath() {
   const launchDir = getLaunchDir();
   const execDir = path.dirname(process.execPath);
   const candidates = [
-    path.join(launchDir, 'data', '.env'),
+    ...getDataDirCandidates().map((dir) => path.join(dir, '.env')),
     path.join(launchDir, '.env'),
   ];
   if (execDir !== launchDir) {
-    candidates.push(path.join(execDir, 'data', '.env'), path.join(execDir, '.env'));
-  }
-  if (!isLaunchDirWritable()) {
-    candidates.push(path.join(app.getPath('userData'), '.env'));
+    candidates.push(path.join(execDir, '.env'));
   }
   candidates.push(path.join(process.resourcesPath, '.env'), path.resolve(__dirname, '..', '.env'));
   return candidates.find((p) => fs.existsSync(p)) || null;
@@ -387,6 +443,47 @@ function ensureWindow() {
   return mainWindow;
 }
 
+function showBootSplash(message = 'Menyiapkan WAKU...') {
+  const win = ensureWindow();
+  const safeMsg = String(message).replace(/[<>&"]/g, '');
+  const html = `<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8" />
+<title>WAKU</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    height: 100vh; display: flex; flex-direction: column; align-items: center; justify-content: center;
+    background: #f8fafc; color: #0f172a; font-family: system-ui, -apple-system, 'Segoe UI', sans-serif;
+    user-select: none;
+  }
+  .card { display: flex; flex-direction: column; align-items: center; gap: 14px; }
+  .logo {
+    width: 48px; height: 48px; border-radius: 12px; background: #ea580c; color: #fff;
+    display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: 20px;
+    box-shadow: 0 8px 20px rgba(234, 88, 12, 0.22);
+  }
+  .spinner {
+    width: 22px; height: 22px; border: 2.5px solid #e2e8f0; border-top-color: #ea580c;
+    border-radius: 50%; animation: spin 0.75s linear infinite;
+  }
+  .label { font-size: 13px; color: #475569; font-weight: 500; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+</style>
+</head>
+<body>
+  <div class="card">
+    <div class="logo">W</div>
+    <div class="spinner"></div>
+    <div class="label">${safeMsg}</div>
+  </div>
+</body>
+</html>`;
+  void win.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`);
+  return win;
+}
+
 function openSetupWindow() {
   const win = ensureWindow();
   void win.loadFile(path.join(__dirname, 'setup.html'));
@@ -458,18 +555,149 @@ async function startBackendWithRuntimeEnv({ cwd, envPath, extraEnv = {} }) {
   }
 }
 
+function canUseNsisUpdater() {
+  return (
+    Boolean(electronAutoUpdater) &&
+    !isPortableBuild() &&
+    app.isPackaged &&
+    process.platform === 'win32'
+  );
+}
+
+function normalizeReleaseNotes(rawNotes) {
+  if (typeof rawNotes === 'string') {
+    return rawNotes.replace(/<[^>]+>/g, '').trim();
+  }
+  if (Array.isArray(rawNotes)) {
+    return rawNotes
+      .map((item) => {
+        if (typeof item === 'string') return item;
+        if (item && typeof item.note === 'string') return item.note;
+        return '';
+      })
+      .filter(Boolean)
+      .join('\n\n')
+      .replace(/<[^>]+>/g, '')
+      .trim();
+  }
+  return '';
+}
+
+function notifyUpdateReady(version) {
+  try {
+    if (Notification.isSupported()) {
+      const notif = new Notification({
+        title: `WAKU v${version || ''} Siap Dipasang`,
+        body: 'Unduhan update selesai diverifikasi. Klik untuk membuka aplikasi dan restart.',
+      });
+      notif.on('click', () => {
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          if (mainWindow.isMinimized()) mainWindow.restore();
+          mainWindow.show();
+          mainWindow.focus();
+        }
+      });
+      notif.show();
+    }
+  } catch {
+    // ignore OS notification failure
+  }
+}
+
+function initNsisAutoUpdater() {
+  if (!canUseNsisUpdater() || nsisUpdaterInitialized) return;
+  nsisUpdaterInitialized = true;
+
+  electronAutoUpdater.autoDownload = false;
+  electronAutoUpdater.autoInstallOnAppQuit = false;
+  electronAutoUpdater.allowPrerelease = false;
+
+  electronAutoUpdater.on('download-progress', (progressObj) => {
+    const percent = Math.min(100, Math.max(0, Math.round(progressObj?.percent || 0)));
+    emitUpdateStatus({
+      stage: 'downloading',
+      percent,
+      downloadedBytes: Number(progressObj?.transferred) || 0,
+      totalBytes: Number(progressObj?.total) || 0,
+      version: cachedReleaseInfo?.latestVersion || updateStatus.version || null,
+      error: null,
+    });
+  });
+
+  electronAutoUpdater.on('update-downloaded', (info) => {
+    const ver = typeof info?.version === 'string' ? info.version : cachedReleaseInfo?.latestVersion || '';
+    nsisUpdateReady = { version: ver };
+    updateInProgress = false;
+    const totalBytes = updateStatus.totalBytes || updateStatus.downloadedBytes || 0;
+    emitUpdateStatus({
+      stage: 'ready',
+      percent: 100,
+      downloadedBytes: totalBytes,
+      totalBytes,
+      version: ver || null,
+      error: null,
+    });
+    notifyUpdateReady(ver);
+  });
+
+  electronAutoUpdater.on('error', (err) => {
+    updateInProgress = false;
+    nsisUpdateReady = null;
+    const message = err instanceof Error ? err.message : 'Gagal memproses pembaruan NSIS.';
+    emitUpdateStatus({
+      stage: 'error',
+      percent: 0,
+      error: message,
+    });
+  });
+}
+
+async function checkUpdatesUnified() {
+  const currentVersion = app.getVersion();
+  if (canUseNsisUpdater()) {
+    initNsisAutoUpdater();
+    const result = await electronAutoUpdater.checkForUpdates();
+    const updateInfo = result?.updateInfo;
+    const latestVersion =
+      typeof updateInfo?.version === 'string'
+        ? updateInfo.version.replace(/^v/i, '')
+        : currentVersion;
+    const hasUpdate = Boolean(latestVersion && compareSemver(latestVersion, currentVersion) > 0);
+    const firstFile = Array.isArray(updateInfo?.files) ? updateInfo.files[0] : null;
+    const tagName = latestVersion ? `v${latestVersion}` : '';
+    const info = {
+      currentVersion,
+      latestVersion,
+      tagName,
+      hasUpdate,
+      releaseUrl: tagName
+        ? `https://github.com/kotajakarta/waku/releases/tag/${tagName}`
+        : 'https://github.com/kotajakarta/waku/releases',
+      releaseNotes: normalizeReleaseNotes(updateInfo?.releaseNotes),
+      downloadUrl: '',
+      assetSize: typeof firstFile?.size === 'number' ? firstFile.size : 0,
+      expectedSha256: null,
+    };
+    cachedReleaseInfo = info;
+    return info;
+  }
+
+  const info = await checkLatestRelease(currentVersion);
+  cachedReleaseInfo = info;
+  return info;
+}
+
 ipcMain.handle('waku:get-version', () => {
   return {
     version: app.getVersion(),
-    isPortable: Boolean(process.env.PORTABLE_EXECUTABLE_FILE),
+    isPortable: isPortableBuild(),
     platform: process.platform,
   };
 });
 
 ipcMain.handle('waku:check-updates', async () => {
   try {
-    const info = await checkLatestRelease(app.getVersion());
-    cachedReleaseInfo = info;
+    const info = await checkUpdatesUnified();
     return { ok: true, ...info };
   } catch (err) {
     return {
@@ -503,20 +731,61 @@ ipcMain.handle('waku:download-update', async () => {
   }
 
   try {
-    const info = cachedReleaseInfo?.hasUpdate
-      ? cachedReleaseInfo
-      : await checkLatestRelease(app.getVersion());
+    const info = cachedReleaseInfo?.hasUpdate ? cachedReleaseInfo : await checkUpdatesUnified();
     cachedReleaseInfo = info;
 
-    if (!info.hasUpdate || !info.downloadUrl) {
+    if (!info.hasUpdate) {
       return { ok: false, error: 'Aplikasi sudah menggunakan versi terbaru.' };
     }
 
     if (process.platform !== 'win32') {
       return {
         ok: false,
-        error: 'Auto-replace binary hanya tersedia di Windows. Silakan unduh manual dari GitHub Releases.',
+        error: 'Auto-update otomatis hanya tersedia di Windows. Silakan unduh manual dari GitHub Releases.',
       };
+    }
+
+    // Alur NSIS (electron-updater): verifikasi SHA-512 otomatis + delta update (.blockmap)
+    if (canUseNsisUpdater()) {
+      initNsisAutoUpdater();
+      if (nsisUpdateReady && nsisUpdateReady.version === info.latestVersion) {
+        emitUpdateStatus({
+          stage: 'ready',
+          percent: 100,
+          version: nsisUpdateReady.version,
+          error: null,
+        });
+        return { ok: true, alreadyReady: true, version: nsisUpdateReady.version };
+      }
+
+      updateInProgress = true;
+      nsisUpdateReady = null;
+      emitUpdateStatus({
+        stage: 'downloading',
+        percent: 0,
+        downloadedBytes: 0,
+        totalBytes: info.assetSize || 0,
+        version: info.latestVersion || null,
+        error: null,
+      });
+
+      void electronAutoUpdater.downloadUpdate().catch((err) => {
+        updateInProgress = false;
+        nsisUpdateReady = null;
+        const message = err instanceof Error ? err.message : 'Gagal mengunduh update.';
+        emitUpdateStatus({
+          stage: 'error',
+          percent: 0,
+          error: message,
+        });
+      });
+
+      return { ok: true, started: true, version: info.latestVersion || null };
+    }
+
+    // Alur Portable legacy (1 file waku.exe)
+    if (!info.downloadUrl) {
+      return { ok: false, error: 'URL aset unduhan tidak tersedia pada rilis terbaru.' };
     }
 
     if (
@@ -579,25 +848,7 @@ ipcMain.handle('waku:download-update', async () => {
           version: info.latestVersion || null,
           error: null,
         });
-
-        try {
-          if (Notification.isSupported()) {
-            const notif = new Notification({
-              title: `WAKU v${info.latestVersion || ''} Siap Dipasang`,
-              body: 'Unduhan update selesai diverifikasi. Klik untuk membuka aplikasi dan restart.',
-            });
-            notif.on('click', () => {
-              if (mainWindow && !mainWindow.isDestroyed()) {
-                if (mainWindow.isMinimized()) mainWindow.restore();
-                mainWindow.show();
-                mainWindow.focus();
-              }
-            });
-            notif.show();
-          }
-        } catch {
-          // ignore OS notification failure
-        }
+        notifyUpdateReady(info.latestVersion || '');
       })
       .catch((err) => {
         updateInProgress = false;
@@ -623,24 +874,57 @@ ipcMain.handle('waku:apply-update', async () => {
   if (applyingUpdate) {
     return { ok: false, error: 'Proses restart update sedang berjalan.' };
   }
+  if (process.platform !== 'win32') {
+    return {
+      ok: false,
+      error: 'Auto-update otomatis hanya tersedia di Windows.',
+    };
+  }
+
+  // Alur NSIS (electron-updater)
+  if (canUseNsisUpdater()) {
+    if (!nsisUpdateReady) {
+      emitUpdateStatus({ stage: 'idle', percent: 0, error: null });
+      return { ok: false, error: 'File update belum tersedia. Silakan unduh ulang terlebih dahulu.' };
+    }
+
+    applyingUpdate = true;
+    try {
+      const version = nsisUpdateReady.version;
+      const vaultDirToBackup = activeVault?.vaultDir || resolveVaultDir() || getPortableDataDir();
+      emitUpdateStatus({ stage: 'syncing_vault', percent: 100, version: version || null, error: null });
+      await lockAndCloseActiveVault();
+      backupVaultBeforeUpdate(vaultDirToBackup, app.getVersion());
+
+      emitUpdateStatus({ stage: 'restarting', percent: 100, version: version || null, error: null });
+      isQuitting = true;
+      setTimeout(() => {
+        electronAutoUpdater.quitAndInstall(true, true);
+      }, 250);
+      return { ok: true };
+    } catch (err) {
+      applyingUpdate = false;
+      const message = err instanceof Error ? err.message : 'Gagal memasang update.';
+      emitUpdateStatus({ stage: 'error', percent: 0, error: message });
+      return { ok: false, error: message };
+    }
+  }
+
+  // Alur Portable legacy
   if (!readyUpdate || !fs.existsSync(readyUpdate.downloadedExePath)) {
     readyUpdate = null;
     emitUpdateStatus({ stage: 'idle', percent: 0, error: null });
     return { ok: false, error: 'File update belum tersedia. Silakan unduh ulang terlebih dahulu.' };
   }
-  if (process.platform !== 'win32') {
-    return {
-      ok: false,
-      error: 'Auto-replace binary hanya tersedia di Windows.',
-    };
-  }
 
   applyingUpdate = true;
   try {
     const { currentExePath, downloadedExePath, version } = readyUpdate;
+    const vaultDirToBackup = activeVault?.vaultDir || resolveVaultDir() || getPortableDataDir();
     // Pastikan seluruh data SQLite Vault tersimpan & terenkripsi sebelum waku.exe diganti
     emitUpdateStatus({ stage: 'syncing_vault', percent: 100, version: version || null, error: null });
     await lockAndCloseActiveVault();
+    backupVaultBeforeUpdate(vaultDirToBackup, app.getVersion());
 
     emitUpdateStatus({ stage: 'restarting', percent: 100, version: version || null, error: null });
     scheduleWindowsPortableReplace({ currentExePath, downloadedExePath });
@@ -1098,11 +1382,11 @@ async function boot() {
     }
 
     try {
+      const win = showBootSplash('Menghubungkan ke database & layanan WAKU...');
       const { port } = await startBackendWithRuntimeEnv({
         cwd: path.dirname(encConfigPath),
         extraEnv: runtimeEnv,
       });
-      const win = ensureWindow();
       void win.loadURL(`http://127.0.0.1:${port}`);
     } catch (err) {
       const choice = await dialog.showMessageBox({
@@ -1143,11 +1427,11 @@ async function boot() {
         } catch {
           // ignore if read-only
         }
+        const win = showBootSplash('Menghubungkan ke database & layanan WAKU...');
         const { port } = await startBackendWithRuntimeEnv({
           cwd: path.dirname(migratedConfigPath),
           extraEnv: parsedLegacy,
         });
-        const win = ensureWindow();
         void win.loadURL(`http://127.0.0.1:${port}`);
         return;
       }
@@ -1157,11 +1441,11 @@ async function boot() {
   }
 
   try {
+    const win = showBootSplash('Menghubungkan ke database & layanan WAKU...');
     const { port } = await startBackendWithRuntimeEnv({
       cwd: path.dirname(envPath),
       envPath,
     });
-    const win = ensureWindow();
     void win.loadURL(`http://127.0.0.1:${port}`);
   } catch (err) {
     const choice = await dialog.showMessageBox({

@@ -340,7 +340,8 @@ export const api = {
   async getMessages(
     deviceId: string,
     chatJid: string,
-    params: { limit?: number; offset?: number; search?: string } = {}
+    params: { limit?: number; offset?: number; search?: string } = {},
+    options: { signal?: AbortSignal } = {}
   ): Promise<{
     results: { data: MessageItem[]; pagination: { limit: number; offset: number; total: number } };
     senderMap: SenderAgentMap;
@@ -350,7 +351,8 @@ export const api = {
     qs.set('offset', String(params.offset ?? 0));
     if (params.search) qs.set('search', params.search);
     return apiFetch(
-      `/api/wa/${encodeURIComponent(deviceId)}/chats/${encodeURIComponent(chatJid)}/messages?${qs.toString()}`
+      `/api/wa/${encodeURIComponent(deviceId)}/chats/${encodeURIComponent(chatJid)}/messages?${qs.toString()}`,
+      { signal: options.signal }
     );
   },
 
