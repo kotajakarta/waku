@@ -44,7 +44,41 @@ export function playNotificationSound(): void {
   }
 }
 
+interface WakuDesktopNotificationBridge {
+  showNotification?: (payload: {
+    title: string;
+    body: string;
+    tag?: string;
+  }) => Promise<{ shown: boolean }>;
+  onNotificationClicked?: (callback: (payload: { tag?: string }) => void) => () => void;
+}
+
+const notificationClickHandlers = new Map<string, () => void>();
+let desktopClickListenerBound = false;
+let notifSeq = 0;
+
+function getDesktopBridge(): WakuDesktopNotificationBridge | undefined {
+  return (window as unknown as { wakuApp?: WakuDesktopNotificationBridge }).wakuApp;
+}
+
+function ensureDesktopClickListener(): void {
+  if (desktopClickListenerBound) return;
+  const bridge = getDesktopBridge();
+  if (!bridge?.onNotificationClicked) return;
+  desktopClickListenerBound = true;
+  bridge.onNotificationClicked((payload) => {
+    const tag = payload?.tag;
+    if (!tag) return;
+    const handler = notificationClickHandlers.get(tag);
+    if (handler) {
+      notificationClickHandlers.delete(tag);
+      handler();
+    }
+  });
+}
+
 export function requestDesktopNotificationPermission(): void {
+  if (getDesktopBridge()?.showNotification) return;
   if (typeof Notification === 'undefined') return;
   if (Notification.permission === 'default') {
     void Notification.requestPermission().catch(() => undefined);
@@ -56,11 +90,29 @@ export function showDesktopNotification(
   body: string,
   onClick?: () => void
 ): void {
+  const safeBody = body.slice(0, 140);
+  const bridge = getDesktopBridge();
+  if (bridge?.showNotification) {
+    ensureDesktopClickListener();
+    const tag = onClick ? `notif-${++notifSeq}` : undefined;
+    if (tag && onClick) {
+      notificationClickHandlers.set(tag, onClick);
+      if (notificationClickHandlers.size > 30) {
+        const oldest = notificationClickHandlers.keys().next().value;
+        if (oldest) notificationClickHandlers.delete(oldest);
+      }
+    }
+    void bridge.showNotification({ title, body: safeBody, tag }).catch(() => undefined);
+    return;
+  }
+
   if (typeof Notification === 'undefined') return;
   if (Notification.permission !== 'granted') return;
   try {
     const notif = new Notification(title, {
-      body: body.slice(0, 140),
+      body: safeBody,
+      icon: '/waku.ico',
+      badge: '/waku.ico',
       silent: true,
     });
     if (onClick) {

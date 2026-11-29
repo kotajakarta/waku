@@ -1,6 +1,13 @@
 'use strict';
 
 const { app, BrowserWindow, dialog, ipcMain, Notification, safeStorage, shell, utilityProcess } = require('electron');
+
+// Pastikan identitas & AppUserModelId Windows cocok dengan appId NSIS agar Toast Notification
+// menampilkan nama "WAKU" dan icon waku.ico, bukan default "Electron".
+app.setName('WAKU');
+if (process.platform === 'win32') {
+  app.setAppUserModelId('id.waku.desktop');
+}
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const http = require('node:http');
@@ -586,9 +593,11 @@ function normalizeReleaseNotes(rawNotes) {
 function notifyUpdateReady(version) {
   try {
     if (Notification.isSupported()) {
+      const iconPath = resolveUnpackedPath('waku.ico');
       const notif = new Notification({
         title: `WAKU v${version || ''} Siap Dipasang`,
         body: 'Unduhan update selesai diverifikasi. Klik untuk membuka aplikasi dan restart.',
+        icon: fs.existsSync(iconPath) ? iconPath : undefined,
       });
       notif.on('click', () => {
         if (mainWindow && !mainWindow.isDestroyed()) {
@@ -693,6 +702,42 @@ ipcMain.handle('waku:get-version', () => {
     isPortable: isPortableBuild(),
     platform: process.platform,
   };
+});
+
+ipcMain.handle('waku:show-notification', (event, payload) => {
+  if (!mainWindow || mainWindow.isDestroyed() || event.sender !== mainWindow.webContents) {
+    return { shown: false };
+  }
+  if (!Notification.isSupported()) {
+    return { shown: false };
+  }
+  const title = typeof payload?.title === 'string' ? payload.title.trim().slice(0, 120) : 'WAKU';
+  const body = typeof payload?.body === 'string' ? payload.body.slice(0, 180) : '';
+  const tag = typeof payload?.tag === 'string' ? payload.tag.slice(0, 120) : '';
+  const iconPath = resolveUnpackedPath('waku.ico');
+
+  try {
+    const notif = new Notification({
+      title: title || 'WAKU',
+      body,
+      icon: fs.existsSync(iconPath) ? iconPath : undefined,
+      silent: true,
+    });
+    notif.on('click', () => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        if (mainWindow.isMinimized()) mainWindow.restore();
+        mainWindow.show();
+        mainWindow.focus();
+        if (tag) {
+          mainWindow.webContents.send('waku:notification-clicked', { tag });
+        }
+      }
+    });
+    notif.show();
+    return { shown: true };
+  } catch {
+    return { shown: false };
+  }
 });
 
 ipcMain.handle('waku:check-updates', async () => {

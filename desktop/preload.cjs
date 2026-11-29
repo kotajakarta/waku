@@ -25,5 +25,11 @@ if (window.location.hostname === '127.0.0.1' || window.location.hostname === 'lo
       ipcRenderer.on('waku:update-progress', listener);
       return () => ipcRenderer.removeListener('waku:update-progress', listener);
     },
+    showNotification: (payload) => ipcRenderer.invoke('waku:show-notification', payload),
+    onNotificationClicked: (callback) => {
+      const listener = (_event, payload) => callback(payload);
+      ipcRenderer.on('waku:notification-clicked', listener);
+      return () => ipcRenderer.removeListener('waku:notification-clicked', listener);
+    },
   });
 }
