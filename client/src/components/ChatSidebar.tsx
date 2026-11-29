@@ -17,6 +17,8 @@ import {
   Check,
   Plus,
   Tag,
+  Loader2,
+  CheckCircle2,
 } from 'lucide-react';
 import type { ChatItem, ContactLabelItem, UserDevice } from '../types/wa';
 import { api, formatChatTime, formatJidLabel, normalizePhoneNumber } from '../lib/api';
@@ -73,6 +75,7 @@ interface ChatSidebarProps {
   loading: boolean;
   selectedChatJid: string | null;
   onSelectChat: (chat: ChatItem) => void;
+  onPrefetchChat?: (chatJid: string) => void;
   onCloseChat: () => void;
   onUpdateChatPref: (
     chatJid: string,
@@ -83,6 +86,7 @@ interface ChatSidebarProps {
   onRefresh: () => void;
   labelsRefreshKey?: number;
   onOpenLabels?: () => void;
+  prefetchProgress?: { done: number; total: number; ready: boolean } | null;
 }
 
 export function ChatSidebar({
@@ -91,6 +95,7 @@ export function ChatSidebar({
   loading,
   selectedChatJid,
   onSelectChat,
+  onPrefetchChat,
   onCloseChat,
   onUpdateChatPref,
   searchQuery,
@@ -98,6 +103,7 @@ export function ChatSidebar({
   onRefresh,
   labelsRefreshKey = 0,
   onOpenLabels,
+  prefetchProgress = null,
 }: ChatSidebarProps) {
   const [filterTab, setFilterTab] = useState<FilterTab>('all');
   const [barTabs, setBarTabs] = useState<FilterTab[]>(() =>
@@ -113,6 +119,15 @@ export function ChatSidebar({
   const tabScrollRef = useRef<HTMLDivElement | null>(null);
   const addLabelRef = useRef<HTMLDivElement | null>(null);
   const moreFiltersRef = useRef<HTMLDivElement | null>(null);
+  const hoverPrefetchTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (hoverPrefetchTimerRef.current !== null) {
+        window.clearTimeout(hoverPrefetchTimerRef.current);
+      }
+    };
+  }, []);
 
   useEffect(() => {
     setBarTabs(loadBarTabs(activeDevice?.gowaDeviceId));
@@ -351,6 +366,47 @@ export function ChatSidebar({
           <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
         </button>
       </div>
+
+      {/* Startup Prefetch Progress Bar */}
+      {prefetchProgress && prefetchProgress.total > 0 && (() => {
+        const pct = Math.min(
+          100,
+          Math.round((prefetchProgress.done / prefetchProgress.total) * 100)
+        );
+        return (
+          <div
+            role="status"
+            aria-live="polite"
+            className="px-3 py-1.5 bg-[var(--bg-subtle)]/80 border-b border-[var(--border-default)] shrink-0 space-y-1"
+          >
+            <div className="flex items-center justify-between gap-2 text-[11px]">
+              <span className="inline-flex items-center gap-1.5 min-w-0 font-medium text-[var(--text-secondary)]">
+                {prefetchProgress.ready ? (
+                  <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500 shrink-0" />
+                ) : (
+                  <Loader2 className="h-3.5 w-3.5 text-[var(--primary)] animate-spin shrink-0" />
+                )}
+                <span className="truncate">
+                  {prefetchProgress.ready
+                    ? `Siap digunakan (${prefetchProgress.done}/${prefetchProgress.total})`
+                    : `Menyiapkan percakapan... (${prefetchProgress.done}/${prefetchProgress.total})`}
+                </span>
+              </span>
+              <span className="text-[10.5px] font-semibold tabular-nums text-[var(--text-muted)] shrink-0">
+                {pct}%
+              </span>
+            </div>
+            <div className="h-1 w-full rounded-full bg-[var(--border-default)] overflow-hidden">
+              <div
+                className={`h-full rounded-full transition-all duration-300 ease-out ${
+                  prefetchProgress.ready ? 'bg-emerald-500' : 'bg-[var(--primary)]'
+                }`}
+                style={{ width: `${pct}%` }}
+              />
+            </div>
+          </div>
+        );
+      })()}
 
       {/* Search & Filter Tabs */}
       <div className="px-2.5 py-2 space-y-1.5 border-b border-[var(--border-default)]">
@@ -675,6 +731,22 @@ export function ChatSidebar({
                 key={chat.jid}
                 type="button"
                 onClick={() => onSelectChat(chat)}
+                onMouseEnter={() => {
+                  if (!onPrefetchChat) return;
+                  if (hoverPrefetchTimerRef.current !== null) {
+                    window.clearTimeout(hoverPrefetchTimerRef.current);
+                  }
+                  hoverPrefetchTimerRef.current = window.setTimeout(() => {
+                    hoverPrefetchTimerRef.current = null;
+                    onPrefetchChat(chat.jid);
+                  }, 150);
+                }}
+                onMouseLeave={() => {
+                  if (hoverPrefetchTimerRef.current !== null) {
+                    window.clearTimeout(hoverPrefetchTimerRef.current);
+                    hoverPrefetchTimerRef.current = null;
+                  }
+                }}
                 onContextMenu={(e) => handleChatContextMenu(e, chat)}
                 className={`w-full px-3.5 py-2.5 flex items-center gap-3 text-left transition cursor-pointer relative ${
                   isSelected

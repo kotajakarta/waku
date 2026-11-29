@@ -29,6 +29,13 @@ import {
 } from 'lucide-react';
 import { api, formatJidLabel, getStoredToken, setStoredToken } from './lib/api';
 import {
+  clearAllChatCache,
+  loadAllCachedMessagesForDevice,
+  loadCachedChats,
+  saveCachedChats,
+  saveCachedMessages,
+} from './lib/chatCache';
+import {
   isNotificationSoundEnabled,
   playNotificationSound,
   requestDesktopNotificationPermission,
@@ -82,6 +89,11 @@ export function App() {
   const [messagesLoading, setMessagesLoading] = useState(false);
   const [hasMoreMessages, setHasMoreMessages] = useState(false);
   const [loadingOlder, setLoadingOlder] = useState(false);
+  const [prefetchProgress, setPrefetchProgress] = useState<{
+    done: number;
+    total: number;
+    ready: boolean;
+  } | null>(null);
   const [notifSound, setNotifSound] = useState<boolean>(() => isNotificationSoundEnabled());
 
   const [showDeviceModal, setShowDeviceModal] = useState(false);
@@ -104,17 +116,22 @@ export function App() {
   const prevChatTimesRef = useRef<Map<string, string>>(new Map());
   const selectedChatJidRef = useRef<string | null>(null);
   const activeDeviceIdRef = useRef<string | null>(null);
+  const userIdRef = useRef<string | null>(null);
   const lastReadMessageIdRef = useRef<Map<string, string>>(new Map());
   const recentlySentAtRef = useRef<Map<string, number>>(new Map());
   const recentlyReadAtRef = useRef<Map<string, { at: number; lastMsgTime: string }>>(new Map());
   const messagesCacheRef = useRef<
     Map<string, { messages: MessageItem[]; senderMap: SenderAgentMap; hasMore: boolean }>
   >(new Map());
+  const prefetchedInSessionRef = useRef<Set<string>>(new Set());
+  const prefetchInFlightRef = useRef<Set<string>>(new Set());
+  const startupPrefetchDoneForRef = useRef<string | null>(null);
   const messagesAbortRef = useRef<AbortController | null>(null);
   const fetchChatsAndStatusRef = useRef<(silent?: boolean) => Promise<void>>(async () => undefined);
   const fetchMessagesRef = useRef<(silent?: boolean) => Promise<void>>(async () => undefined);
   selectedChatJidRef.current = selectedChat?.jid ?? null;
   activeDeviceIdRef.current = activeDevice?.gowaDeviceId ?? null;
+  userIdRef.current = user?.id ?? null;
 
   useEffect(() => {
     if (user) {
@@ -287,6 +304,9 @@ export function App() {
         });
 
         setChats(mergedChats);
+        if (userIdRef.current && !searchQuery.trim()) {
+          void saveCachedChats(userIdRef.current, activeDevice.gowaDeviceId, mergedChats);
+        }
         if (statusRes) setDeviceStatus(statusRes.results);
 
         if (notifyChats.length > 0) {
@@ -327,13 +347,15 @@ export function App() {
   );
 
   const PAGE_SIZE = 60;
-  const MAX_CACHED_CHATS = 40;
+  const PREFETCH_LIMIT = 15;
+  const MAX_CACHED_CHATS = 80;
 
   const updateMessagesCache = useCallback(
     (
       deviceId: string,
       chatJid: string,
-      entry: { messages: MessageItem[]; senderMap: SenderAgentMap; hasMore: boolean }
+      entry: { messages: MessageItem[]; senderMap: SenderAgentMap; hasMore: boolean },
+      persist = true
     ): void => {
       const key = `${deviceId}:${chatJid}`;
       const cache = messagesCacheRef.current;
@@ -345,8 +367,65 @@ export function App() {
         const oldestKey = cache.keys().next().value;
         if (oldestKey) cache.delete(oldestKey);
       }
+      if (persist && userIdRef.current) {
+        void saveCachedMessages(userIdRef.current, deviceId, chatJid, entry);
+      }
     },
     []
+  );
+
+  const prefetchChatMessages = useCallback(
+    async (chatJid: string): Promise<void> => {
+      const devId = activeDeviceIdRef.current;
+      if (!devId || !chatJid || chatJid === 'status@broadcast') return;
+      const cacheKey = `${devId}:${chatJid}`;
+      if (
+        prefetchedInSessionRef.current.has(cacheKey) ||
+        prefetchInFlightRef.current.has(cacheKey)
+      ) {
+        return;
+      }
+
+      prefetchInFlightRef.current.add(cacheKey);
+      try {
+        const res = await api.getMessages(devId, chatJid, {
+          limit: PREFETCH_LIMIT,
+          offset: 0,
+        });
+        if (activeDeviceIdRef.current !== devId) return;
+
+        const incoming = res.results?.data ?? [];
+        const total = res.results?.pagination?.total ?? incoming.length;
+        const incomingSenderMap = res.senderMap ?? {};
+        const hasMore = total > incoming.length;
+
+        const existing = messagesCacheRef.current.get(cacheKey);
+        // Do not downgrade a full 60-message cache already loaded in this session
+        if (!existing || existing.messages.length <= PREFETCH_LIMIT) {
+          updateMessagesCache(devId, chatJid, {
+            messages: incoming,
+            senderMap: incomingSenderMap,
+            hasMore,
+          });
+        }
+        prefetchedInSessionRef.current.add(cacheKey);
+
+        // If the user opened this chat while prefetch was in flight and it has no messages yet, show immediately
+        if (selectedChatJidRef.current === chatJid) {
+          setMessages((prev) => (prev.length === 0 ? incoming : prev));
+          setSenderMap((prev) =>
+            Object.keys(prev).length === 0 ? incomingSenderMap : prev
+          );
+          setHasMoreMessages((prev) => prev || hasMore);
+          setMessagesLoading(false);
+        }
+      } catch {
+        // Ignore transient prefetch errors
+      } finally {
+        prefetchInFlightRef.current.delete(cacheKey);
+      }
+    },
+    [updateMessagesCache]
   );
 
   const fetchMessages = useCallback(
@@ -430,6 +509,7 @@ export function App() {
           senderMap: nextSenderMap,
           hasMore: nextHasMore,
         });
+        prefetchedInSessionRef.current.add(cacheKey);
 
         // Auto mark latest incoming message as read on WhatsApp
         const latestIncoming = [...incoming]
@@ -520,6 +600,109 @@ export function App() {
   useEffect(() => {
     void fetchChatsAndStatus(false);
   }, [fetchChatsAndStatus]);
+
+  // Hydrate persistent IndexedDB cache (chats + last 20 messages per contact) for instant startup
+  useEffect(() => {
+    const uid = user?.id;
+    const devId = activeDevice?.gowaDeviceId;
+    if (!uid || !devId) return;
+
+    let cancelled = false;
+    void (async () => {
+      const [cachedChats, cachedMsgMap] = await Promise.all([
+        loadCachedChats(uid, devId),
+        loadAllCachedMessagesForDevice(uid, devId),
+      ]);
+      if (cancelled || activeDeviceIdRef.current !== devId || userIdRef.current !== uid) {
+        return;
+      }
+
+      if (cachedChats && cachedChats.length > 0) {
+        setChats((prev) => (prev.length === 0 ? cachedChats : prev));
+        setChatsLoading(false);
+      }
+
+      for (const [jid, entry] of cachedMsgMap.entries()) {
+        const key = `${devId}:${jid}`;
+        if (!messagesCacheRef.current.has(key)) {
+          updateMessagesCache(devId, jid, entry, false);
+        }
+      }
+
+      const activeJid = selectedChatJidRef.current;
+      if (activeJid) {
+        const activeEntry = messagesCacheRef.current.get(`${devId}:${activeJid}`);
+        if (activeEntry && activeEntry.messages.length > 0) {
+          setMessages((prev) => (prev.length === 0 ? activeEntry.messages : prev));
+          setSenderMap((prev) =>
+            Object.keys(prev).length === 0 ? activeEntry.senderMap : prev
+          );
+          setHasMoreMessages((prev) => prev || activeEntry.hasMore);
+          setMessagesLoading(false);
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [user?.id, activeDevice?.gowaDeviceId, updateMessagesCache]);
+
+  // Background prefetch top 12 contacts (pinned & most recent) on startup with concurrency 2
+  useEffect(() => {
+    const uid = user?.id;
+    const devId = activeDevice?.gowaDeviceId;
+    if (!uid || !devId || chats.length === 0) return;
+
+    const scope = `${uid}:${devId}`;
+    if (startupPrefetchDoneForRef.current === scope) return;
+    startupPrefetchDoneForRef.current = scope;
+
+    const targets = chats
+      .filter((c) => !c.archived && c.jid !== 'status@broadcast')
+      .slice(0, 12)
+      .map((c) => c.jid);
+    if (targets.length === 0) return;
+
+    let cancelled = false;
+    let cursor = 0;
+    let completed = 0;
+    let hideTimer: number | null = null;
+    const total = targets.length;
+
+    setPrefetchProgress({ done: 0, total, ready: false });
+
+    const runWorker = async (): Promise<void> => {
+      while (!cancelled && cursor < total) {
+        const jid = targets[cursor++]!;
+        if (activeDeviceIdRef.current !== devId) return;
+        await prefetchChatMessages(jid);
+        if (cancelled) return;
+        completed += 1;
+        setPrefetchProgress({ done: completed, total, ready: completed >= total });
+        if (!cancelled && cursor < total) {
+          await new Promise<void>((resolve) => window.setTimeout(resolve, 120));
+        }
+      }
+    };
+
+    const startTimer = window.setTimeout(() => {
+      if (cancelled) return;
+      void Promise.all([runWorker(), runWorker()]).then(() => {
+        if (cancelled) return;
+        setPrefetchProgress({ done: total, total, ready: true });
+        hideTimer = window.setTimeout(() => {
+          if (!cancelled) setPrefetchProgress(null);
+        }, 1800);
+      });
+    }, 350);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(startTimer);
+      if (hideTimer !== null) window.clearTimeout(hideTimer);
+    };
+  }, [user?.id, activeDevice?.gowaDeviceId, chats, prefetchChatMessages]);
 
   // Immediately clear or restore cached messages when switching chat so stale contact's messages never flash
   useEffect(() => {
@@ -701,6 +884,11 @@ export function App() {
     messagesAbortRef.current?.abort();
     messagesAbortRef.current = null;
     messagesCacheRef.current.clear();
+    prefetchedInSessionRef.current.clear();
+    prefetchInFlightRef.current.clear();
+    startupPrefetchDoneForRef.current = null;
+    setPrefetchProgress(null);
+    void clearAllChatCache();
     setStoredToken(null);
     setUser(null);
     setActiveDevice(null);
@@ -1085,6 +1273,7 @@ export function App() {
                 setSelectedChat(chat);
                 void handleUpdateChatPref(chat.jid, { markRead: true, markedUnread: false });
               }}
+              onPrefetchChat={(jid) => void prefetchChatMessages(jid)}
               onCloseChat={() => setSelectedChat(null)}
               onUpdateChatPref={(jid, payload) => void handleUpdateChatPref(jid, payload)}
               searchQuery={searchQuery}
@@ -1095,6 +1284,7 @@ export function App() {
               }}
               labelsRefreshKey={labelsRefreshKey}
               onOpenLabels={() => setShowCrmModal(true)}
+              prefetchProgress={prefetchProgress}
             />
           </div>
 
