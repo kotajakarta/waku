@@ -413,7 +413,7 @@ function ensureWindow() {
     minWidth: 960,
     minHeight: 640,
     title: 'WAKU — Enterprise Messaging',
-    icon: path.join(__dirname, 'waku.ico'),
+    icon: resolveUnpackedPath('waku.ico'),
     backgroundColor: '#f8fafc',
     autoHideMenuBar: true,
     show: false,

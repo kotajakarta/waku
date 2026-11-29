@@ -38,8 +38,18 @@ import {
   Check,
   Clock,
   Upload,
+  Pin,
+  PinOff,
+  ChevronDown,
+  ChevronUp,
 } from 'lucide-react';
-import type { ChatItem, MessageItem, SenderAgentMap, UserDevice } from '../types/wa';
+import type {
+  ChatItem,
+  MessageItem,
+  PinnedMessageRecord,
+  SenderAgentMap,
+  UserDevice,
+} from '../types/wa';
 import {
   api,
   buildMessageMediaUrl,
@@ -172,6 +182,11 @@ export function ChatWindow({
   const [selectMode, setSelectMode] = useState(false);
   const [selectedMsgIds, setSelectedMsgIds] = useState<Set<string>>(new Set());
   const [forwardMessages, setForwardMessages] = useState<MessageItem[] | null>(null);
+  const [pinnedMessages, setPinnedMessages] = useState<PinnedMessageRecord[]>([]);
+  const [pinnedDrawerOpen, setPinnedDrawerOpen] = useState(false);
+  const [pinnedSearch, setPinnedSearch] = useState('');
+  const [activePinIndex, setActivePinIndex] = useState(0);
+  const [pinningMsgId, setPinningMsgId] = useState<string | null>(null);
 
   const bottomRef = useRef<HTMLDivElement | null>(null);
   const streamRef = useRef<HTMLDivElement | null>(null);
@@ -281,6 +296,9 @@ export function ChatWindow({
     setErrorMsg('');
     setSelectMode(false);
     setSelectedMsgIds(new Set());
+    setPinnedDrawerOpen(false);
+    setPinnedSearch('');
+    setActivePinIndex(0);
     setIsDragging(false);
     dragCounterRef.current = 0;
 
@@ -296,6 +314,39 @@ export function ChatWindow({
       }
     };
   }, [activeDevice?.gowaDeviceId, chat?.jid, revokeAllPendingFiles, stopTypingPresence]);
+
+  // Load pinned messages for active chat
+  const fetchPinnedMessages = useCallback(async () => {
+    const deviceId = activeDevice?.gowaDeviceId;
+    const chatJid = chat?.jid;
+    if (!deviceId || !chatJid) {
+      setPinnedMessages([]);
+      return;
+    }
+    try {
+      const res = await api.listPinnedMessages(deviceId, chatJid);
+      setPinnedMessages(res.pins ?? []);
+    } catch {
+      setPinnedMessages([]);
+    }
+  }, [activeDevice?.gowaDeviceId, chat?.jid]);
+
+  useEffect(() => {
+    void fetchPinnedMessages();
+  }, [fetchPinnedMessages]);
+
+  const pinnedMsgIdSet = useMemo(
+    () => new Set(pinnedMessages.map((p) => p.messageId)),
+    [pinnedMessages]
+  );
+
+  const filteredPinnedMessages = useMemo(() => {
+    const q = pinnedSearch.trim().toLowerCase();
+    if (!q) return pinnedMessages;
+    return pinnedMessages.filter((p) =>
+      `${p.content} ${p.senderName} ${p.filename ?? ''} ${p.note ?? ''}`.toLowerCase().includes(q)
+    );
+  }, [pinnedMessages, pinnedSearch]);
 
   // Persist draft on text change
   useEffect(() => {
@@ -353,14 +404,15 @@ export function ChatWindow({
     setShowScrollBottom(!nearBottom);
   }
 
-  function jumpToMessage(targetId: string): void {
+  function jumpToMessage(targetId: string): boolean {
     const el = document.getElementById(`msg-bubble-${targetId}`);
-    if (!el) return;
+    if (!el) return false;
     el.scrollIntoView({ behavior: 'smooth', block: 'center' });
     setHighlightedMsgId(targetId);
     window.setTimeout(() => {
       setHighlightedMsgId((prev) => (prev === targetId ? null : prev));
-    }, 1600);
+    }, 2200);
+    return true;
   }
 
   function enqueueFiles(incoming: FileList | File[], forcedKind?: 'image' | 'file'): void {
@@ -653,6 +705,71 @@ export function ChatWindow({
     }
   }
 
+  async function handleTogglePinMessage(msg: MessageItem): Promise<void> {
+    if (!activeDevice || !chat || msg.id.startsWith('optimistic-')) return;
+    setPinningMsgId(msg.id);
+    setErrorMsg('');
+    try {
+      if (pinnedMsgIdSet.has(msg.id)) {
+        await api.unpinMessage(activeDevice.gowaDeviceId, chat.jid, msg.id);
+        setPinnedMessages((prev) => prev.filter((p) => p.messageId !== msg.id));
+        setActivePinIndex(0);
+      } else {
+        const senderName = msg.is_from_me
+          ? senderMap[msg.id]?.name || 'Anda'
+          : msg.sender_display_name || msg.sender_jid?.replace(/@.+$/, '') || chatTitle;
+        const parsedTime = msg.timestamp ? new Date(msg.timestamp) : null;
+        const isoTime =
+          parsedTime && !Number.isNaN(parsedTime.getTime()) ? parsedTime.toISOString() : null;
+        const res = await api.pinMessage(activeDevice.gowaDeviceId, chat.jid, {
+          messageId: msg.id,
+          senderJid: msg.sender_jid || '',
+          senderName,
+          content: msg.content || '',
+          mediaType: msg.media_type || null,
+          filename: msg.filename || null,
+          messageTime: isoTime,
+        });
+        setPinnedMessages((prev) => [
+          res.pin,
+          ...prev.filter((p) => p.messageId !== res.pin.messageId),
+        ]);
+        setActivePinIndex(0);
+      }
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Gagal memperbarui pin pesan');
+    } finally {
+      setPinningMsgId(null);
+    }
+  }
+
+  async function handleUnpinMessageById(messageId: string): Promise<void> {
+    if (!activeDevice || !chat) return;
+    setPinningMsgId(messageId);
+    setErrorMsg('');
+    try {
+      await api.unpinMessage(activeDevice.gowaDeviceId, chat.jid, messageId);
+      setPinnedMessages((prev) => prev.filter((p) => p.messageId !== messageId));
+      setActivePinIndex(0);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Gagal melepas pin pesan');
+    } finally {
+      setPinningMsgId(null);
+    }
+  }
+
+  function handleJumpToPinned(pin: PinnedMessageRecord): void {
+    const found = jumpToMessage(pin.messageId);
+    if (!found) {
+      setPinnedDrawerOpen(true);
+      setErrorMsg(
+        'Pesan tersemat berada di riwayat lebih lama. Klik "Muat pesan lebih lama" atau baca langsung di daftar Pesan Tersemat.'
+      );
+    } else {
+      setPinnedDrawerOpen(false);
+    }
+  }
+
   function toggleSelectMsg(msgId: string): void {
     setSelectedMsgIds((prev) => {
       const next = new Set(prev);
@@ -823,6 +940,30 @@ export function ChatWindow({
           )}
           <button
             type="button"
+            onClick={() => setPinnedDrawerOpen((v) => !v)}
+            aria-label="Pesan tersemat"
+            title={
+              pinnedMessages.length > 0
+                ? `Pesan tersemat (${pinnedMessages.length})`
+                : 'Belum ada pesan tersemat'
+            }
+            className={`relative p-2 rounded-md transition cursor-pointer ${
+              pinnedDrawerOpen
+                ? 'bg-[var(--primary-soft)] text-[var(--primary)]'
+                : pinnedMessages.length > 0
+                  ? 'text-[var(--primary)] hover:bg-[var(--bg-hover)]'
+                  : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]'
+            }`}
+          >
+            <Pin className="h-4 w-4" />
+            {pinnedMessages.length > 0 && (
+              <span className="absolute -top-0.5 -right-0.5 min-w-[16px] h-4 px-1 rounded-full bg-[var(--primary)] text-white text-[10px] font-bold flex items-center justify-center leading-none">
+                {pinnedMessages.length}
+              </span>
+            )}
+          </button>
+          <button
+            type="button"
             onClick={onRefreshMessages}
             aria-label="Muat ulang pesan"
             title="Muat ulang pesan"
@@ -899,6 +1040,179 @@ export function ChatWindow({
         </div>
       )}
 
+      {/* Pinned Messages Sticky Banner */}
+      {pinnedMessages.length > 0 && (() => {
+        const safeIdx = activePinIndex % pinnedMessages.length;
+        const currentPin = pinnedMessages[safeIdx]!;
+        const previewText =
+          currentPin.content.trim() ||
+          (currentPin.mediaType
+            ? `[${currentPin.mediaType.toUpperCase()}] ${currentPin.filename || 'Media'}`
+            : '(Pesan tanpa teks)');
+        return (
+          <div className="bg-[var(--bg-surface)] border-b border-[var(--border-default)] shrink-0">
+            <div className="px-4 py-2 flex items-center justify-between gap-2 border-l-[3px] border-l-[var(--primary)]">
+              <button
+                type="button"
+                onClick={() => {
+                  handleJumpToPinned(currentPin);
+                  if (pinnedMessages.length > 1) {
+                    setActivePinIndex((i) => (i + 1) % pinnedMessages.length);
+                  }
+                }}
+                className="flex-1 min-w-0 flex items-center gap-2.5 text-left hover:opacity-85 transition cursor-pointer"
+                title="Klik untuk melompat ke pesan tersemat"
+              >
+                <span className="h-7 w-7 rounded-md bg-[var(--primary-soft)] text-[var(--primary)] flex items-center justify-center shrink-0">
+                  <Pin className="h-3.5 w-3.5" />
+                </span>
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-1.5 text-[11px] font-semibold text-[var(--primary)]">
+                    <span>
+                      Pesan Tersemat
+                      {pinnedMessages.length > 1 ? ` (${safeIdx + 1}/${pinnedMessages.length})` : ''}
+                    </span>
+                    {currentPin.senderName && (
+                      <span className="text-[var(--text-muted)] font-normal truncate">
+                        • {currentPin.senderName}
+                      </span>
+                    )}
+                  </div>
+                  <div className="text-xs text-[var(--text-primary)] truncate">{previewText}</div>
+                </div>
+              </button>
+              <div className="flex items-center gap-1 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setPinnedDrawerOpen((v) => !v)}
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] transition cursor-pointer"
+                >
+                  <span>{pinnedDrawerOpen ? 'Tutup' : `Daftar (${pinnedMessages.length})`}</span>
+                  {pinnedDrawerOpen ? (
+                    <ChevronUp className="h-3.5 w-3.5" />
+                  ) : (
+                    <ChevronDown className="h-3.5 w-3.5" />
+                  )}
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* Pinned Messages Panel / Drawer */}
+      {pinnedDrawerOpen && (
+        <div className="bg-[var(--bg-surface)] border-b border-[var(--border-default)] shadow-md max-h-[300px] flex flex-col shrink-0 z-20">
+          <div className="px-4 py-2 border-b border-[var(--border-default)] flex items-center justify-between gap-2 bg-[var(--bg-subtle)]/60">
+            <div className="flex items-center gap-2 text-xs font-semibold text-[var(--text-primary)]">
+              <Pin className="h-3.5 w-3.5 text-[var(--primary)]" />
+              <span>Pesan Tersemat ({pinnedMessages.length})</span>
+            </div>
+            <div className="flex items-center gap-2">
+              {pinnedMessages.length > 1 && (
+                <div className="flex items-center bg-[var(--bg-surface)] border border-[var(--border-default)] rounded-md px-2 py-1">
+                  <Search className="h-3 w-3 text-[var(--text-muted)] mr-1.5" />
+                  <input
+                    type="text"
+                    value={pinnedSearch}
+                    onChange={(e) => setPinnedSearch(e.target.value)}
+                    placeholder="Cari di pin..."
+                    className="bg-transparent text-xs outline-none w-32 sm:w-44"
+                  />
+                  {pinnedSearch && (
+                    <button
+                      type="button"
+                      onClick={() => setPinnedSearch('')}
+                      className="text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  )}
+                </div>
+              )}
+              <button
+                type="button"
+                onClick={() => setPinnedDrawerOpen(false)}
+                aria-label="Tutup daftar pesan tersemat"
+                className="p-1 rounded text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          </div>
+
+          <div className="overflow-y-auto divide-y divide-[var(--border-default)]">
+            {filteredPinnedMessages.length === 0 ? (
+              <div className="px-4 py-6 text-center text-xs text-[var(--text-muted)]">
+                {pinnedMessages.length === 0
+                  ? 'Belum ada pesan tersemat di percakapan ini. Klik ikon pin atau klik kanan pada pesan penting untuk menyematkannya.'
+                  : 'Tidak ada pesan tersemat yang cocok dengan pencarian.'}
+              </div>
+            ) : (
+              filteredPinnedMessages.map((pin) => {
+                const body =
+                  pin.content.trim() ||
+                  (pin.mediaType
+                    ? `[${pin.mediaType.toUpperCase()}] ${pin.filename || 'Media'}`
+                    : '(Pesan tanpa teks)');
+                return (
+                  <div
+                    key={pin.id}
+                    className="px-4 py-2.5 hover:bg-[var(--bg-hover)]/60 transition flex items-start justify-between gap-3"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => handleJumpToPinned(pin)}
+                      className="flex-1 min-w-0 text-left cursor-pointer"
+                    >
+                      <div className="flex items-center gap-2 text-[11px] text-[var(--text-muted)] mb-0.5">
+                        <span className="font-semibold text-[var(--text-primary)] truncate">
+                          {pin.senderName || 'Pengirim'}
+                        </span>
+                        {pin.messageTime && (
+                          <span className="tabular-nums">
+                            • {formatDateDivider(pin.messageTime)} {formatMessageTime(pin.messageTime)}
+                          </span>
+                        )}
+                        {pin.pinnedByUser && (
+                          <span className="hidden sm:inline truncate">
+                            • Pin oleh {pin.pinnedByUser.name}
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-xs text-[var(--text-primary)] whitespace-pre-wrap break-words line-clamp-3">
+                        {body}
+                      </div>
+                    </button>
+                    <div className="flex items-center gap-1 shrink-0 pt-0.5">
+                      {pin.content && (
+                        <button
+                          type="button"
+                          onClick={() => void navigator.clipboard?.writeText(pin.content)}
+                          title="Salin teks"
+                          className="p-1.5 rounded-md text-[var(--text-secondary)] hover:bg-[var(--bg-surface)] border border-transparent hover:border-[var(--border-default)] cursor-pointer"
+                        >
+                          <Copy className="h-3.5 w-3.5" />
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        disabled={pinningMsgId === pin.messageId}
+                        onClick={() => void handleUnpinMessageById(pin.messageId)}
+                        title="Lepas pin"
+                        className="p-1.5 rounded-md text-rose-500 hover:bg-rose-500/10 cursor-pointer disabled:opacity-50"
+                      >
+                        <PinOff className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                );
+              })
+            )}
+          </div>
+        </div>
+      )}
+
       {/* Messages Stream */}
       <div
         ref={streamRef}
@@ -959,6 +1273,7 @@ export function ChatWindow({
               : undefined;
             const isSelected = selectedMsgIds.has(msg.id);
             const isHighlighted = highlightedMsgId === msg.id;
+            const isPinnedMsg = pinnedMsgIdSet.has(msg.id);
 
             return (
               <div key={msg.id} id={`msg-bubble-${msg.id}`}>
@@ -996,47 +1311,74 @@ export function ChatWindow({
 
                   <div className="relative max-w-[82%] md:max-w-[68%]">
                     {/* Hover quick actions */}
-                    {canSend && !selectMode && (
+                    {!selectMode && !msg.id.startsWith('optimistic-') && (
                       <div
                         className={`opacity-0 group-hover:opacity-100 transition-opacity absolute top-1 z-10 flex items-center gap-0.5 bg-[var(--bg-surface)] border border-[var(--border-default)] rounded-md px-1 py-0.5 shadow-sm ${
-                          isOut ? '-left-32' : '-right-24'
+                          isOut
+                            ? canSend
+                              ? '-left-40'
+                              : '-left-10'
+                            : canSend
+                              ? '-right-32'
+                              : '-right-10'
                         }`}
                       >
                         <button
                           type="button"
-                          onClick={() => setReplyTo(msg)}
-                          title="Balas"
-                          className="p-1 rounded hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] cursor-pointer"
+                          disabled={pinningMsgId === msg.id}
+                          onClick={() => void handleTogglePinMessage(msg)}
+                          title={isPinnedMsg ? 'Lepas sematan pesan' : 'Sematkan pesan penting'}
+                          className={`p-1 rounded hover:bg-[var(--bg-hover)] cursor-pointer disabled:opacity-50 ${
+                            isPinnedMsg ? 'text-[var(--primary)]' : 'text-[var(--text-secondary)]'
+                          }`}
                         >
-                          <Reply className="h-3.5 w-3.5" />
+                          {isPinnedMsg ? (
+                            <PinOff className="h-3.5 w-3.5" />
+                          ) : (
+                            <Pin className="h-3.5 w-3.5" />
+                          )}
                         </button>
-                        <button
-                          type="button"
-                          onClick={() => setForwardMessages([msg])}
-                          title="Teruskan"
-                          className="p-1 rounded hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] cursor-pointer"
-                        >
-                          <Forward className="h-3.5 w-3.5" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setActiveReactionMsgId(activeReactionMsgId === msg.id ? null : msg.id)
-                          }
-                          title="Reaksi"
-                          className="p-1 rounded hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] cursor-pointer"
-                        >
-                          <Smile className="h-3.5 w-3.5" />
-                        </button>
-                        {isOut && (
-                          <button
-                            type="button"
-                            onClick={() => void handleRevoke(msg.id)}
-                            title="Hapus untuk semua"
-                            className="p-1 rounded hover:bg-rose-500/15 text-rose-500 cursor-pointer"
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                          </button>
+                        {canSend && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => setReplyTo(msg)}
+                              title="Balas"
+                              className="p-1 rounded hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] cursor-pointer"
+                            >
+                              <Reply className="h-3.5 w-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setForwardMessages([msg])}
+                              title="Teruskan"
+                              className="p-1 rounded hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] cursor-pointer"
+                            >
+                              <Forward className="h-3.5 w-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setActiveReactionMsgId(
+                                  activeReactionMsgId === msg.id ? null : msg.id
+                                )
+                              }
+                              title="Reaksi"
+                              className="p-1 rounded hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] cursor-pointer"
+                            >
+                              <Smile className="h-3.5 w-3.5" />
+                            </button>
+                            {isOut && (
+                              <button
+                                type="button"
+                                onClick={() => void handleRevoke(msg.id)}
+                                title="Hapus untuk semua"
+                                className="p-1 rounded hover:bg-rose-500/15 text-rose-500 cursor-pointer"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
+                            )}
+                          </>
                         )}
                       </div>
                     )}
@@ -1215,8 +1557,18 @@ export function ChatWindow({
                         </div>
                       )}
 
-                      {/* Footer: Agent Tag + Time */}
+                      {/* Footer: Agent Tag + Pin Indicator + Time */}
                       <div className="flex items-center justify-end gap-1.5 mt-1 select-none">
+                        {isPinnedMsg && (
+                          <span
+                            title="Pesan tersemat"
+                            className={`inline-flex items-center ${
+                              isOut ? 'text-amber-200' : 'text-[var(--primary)]'
+                            }`}
+                          >
+                            <Pin className="h-3 w-3" />
+                          </span>
+                        )}
                         {agent && (
                           <span
                             className={`text-[10px] px-1.5 py-0.2 rounded font-medium ${
@@ -1663,6 +2015,30 @@ export function ChatWindow({
             >
               <Forward className="h-3.5 w-3.5 text-[var(--accent)]" />
               <span>Teruskan pesan</span>
+            </button>
+          )}
+
+          {!msgContextMenu.msg.id.startsWith('optimistic-') && (
+            <button
+              type="button"
+              onClick={() => {
+                const targetMsg = msgContextMenu.msg;
+                setMsgContextMenu(null);
+                void handleTogglePinMessage(targetMsg);
+              }}
+              className="w-full px-3.5 py-2 text-left flex items-center gap-2.5 hover:bg-[var(--bg-hover)] transition cursor-pointer"
+            >
+              {pinnedMsgIdSet.has(msgContextMenu.msg.id) ? (
+                <>
+                  <PinOff className="h-3.5 w-3.5 text-rose-500" />
+                  <span>Lepas sematan pesan</span>
+                </>
+              ) : (
+                <>
+                  <Pin className="h-3.5 w-3.5 text-[var(--primary)]" />
+                  <span>Sematkan pesan penting</span>
+                </>
+              )}
             </button>
           )}
 

@@ -85,6 +85,22 @@ function setupGowaTestApp(): {
     updatedAt: Date;
   }> = [];
 
+  const pinnedMessages: Array<{
+    id: string;
+    deviceId: string;
+    chatJid: string;
+    messageId: string;
+    senderJid: string;
+    senderName: string;
+    content: string;
+    mediaType: string | null;
+    filename: string | null;
+    messageTime: Date | null;
+    note: string | null;
+    pinnedByUserId: string;
+    pinnedAt: Date;
+  }> = [];
+
   const prismaMock = {
     user: {
       findFirst: async ({ where }: { where: Record<string, unknown> }) => {
@@ -228,6 +244,113 @@ function setupGowaTestApp(): {
           }
         }
         return { count: 1 };
+      },
+    },
+    pinnedMessage: {
+      findMany: async ({
+        where,
+      }: {
+        where: { deviceId: string; chatJid: string };
+      }) =>
+        pinnedMessages
+          .filter((p) => p.deviceId === where.deviceId && p.chatJid === where.chatJid)
+          .sort((a, b) => b.pinnedAt.getTime() - a.pinnedAt.getTime())
+          .map((p) => {
+            const u = users.find((user) => user.id === p.pinnedByUserId);
+            return {
+              ...p,
+              pinnedByUser: u
+                ? { id: u.id, name: u.name, username: u.username }
+                : { id: p.pinnedByUserId, name: 'Unknown', username: 'unknown' },
+            };
+          }),
+      upsert: async ({
+        where,
+        create,
+        update,
+      }: {
+        where: { deviceId_chatJid_messageId: { deviceId: string; chatJid: string; messageId: string } };
+        create: {
+          deviceId: string;
+          chatJid: string;
+          messageId: string;
+          senderJid?: string;
+          senderName?: string;
+          content?: string;
+          mediaType?: string | null;
+          filename?: string | null;
+          messageTime?: Date | null;
+          note?: string | null;
+          pinnedByUserId: string;
+        };
+        update: {
+          senderJid?: string;
+          senderName?: string;
+          content?: string;
+          mediaType?: string | null;
+          filename?: string | null;
+          messageTime?: Date | null;
+          note?: string | null;
+          pinnedByUserId?: string;
+          pinnedAt?: Date;
+        };
+      }) => {
+        const key = where.deviceId_chatJid_messageId;
+        const existing = pinnedMessages.find(
+          (p) =>
+            p.deviceId === key.deviceId &&
+            p.chatJid === key.chatJid &&
+            p.messageId === key.messageId
+        );
+        const attachUser = (rec: (typeof pinnedMessages)[number]) => {
+          const u = users.find((user) => user.id === rec.pinnedByUserId);
+          return {
+            ...rec,
+            pinnedByUser: u
+              ? { id: u.id, name: u.name, username: u.username }
+              : { id: rec.pinnedByUserId, name: 'Unknown', username: 'unknown' },
+          };
+        };
+        if (existing) {
+          Object.assign(existing, update, { pinnedAt: update.pinnedAt ?? new Date() });
+          return attachUser(existing);
+        }
+        const created = {
+          id: `pm-${pinnedMessages.length + 1}`,
+          deviceId: create.deviceId,
+          chatJid: create.chatJid,
+          messageId: create.messageId,
+          senderJid: create.senderJid ?? '',
+          senderName: create.senderName ?? '',
+          content: create.content ?? '',
+          mediaType: create.mediaType ?? null,
+          filename: create.filename ?? null,
+          messageTime: create.messageTime ?? null,
+          note: create.note ?? null,
+          pinnedByUserId: create.pinnedByUserId,
+          pinnedAt: new Date(),
+        };
+        pinnedMessages.push(created);
+        return attachUser(created);
+      },
+      deleteMany: async ({
+        where,
+      }: {
+        where: { deviceId: string; chatJid: string; messageId: string };
+      }) => {
+        let count = 0;
+        for (let i = pinnedMessages.length - 1; i >= 0; i--) {
+          const p = pinnedMessages[i]!;
+          if (
+            p.deviceId === where.deviceId &&
+            p.chatJid === where.chatJid &&
+            p.messageId === where.messageId
+          ) {
+            pinnedMessages.splice(i, 1);
+            count += 1;
+          }
+        }
+        return { count };
       },
     },
   };
@@ -760,5 +883,88 @@ describe('GOWA Proxy, IDOR & SSRF Guards', () => {
     ).find((c) => c.jid === '628999000111@s.whatsapp.net');
     expect(afterChat?.is_unread).toBe(false);
     expect(afterChat?.unread_count).toBe(0);
+  });
+
+  it('supports pinning, listing, and unpinning important messages per chat with device authorization', async () => {
+    const adminToken = await loginAs('admin', 'Admin123!');
+    const viewerToken = await loginAs('viewer', 'Viewer123!');
+    const outsiderToken = await loginAs('outsider', 'Outsider123!');
+    const chatJidEncoded = encodeURIComponent('120363000111@g.us');
+
+    // Outsider without device access must be rejected (403)
+    const deniedList = await request(app)
+      .get(`/api/wa/dev-main/chats/${chatJidEncoded}/pins`)
+      .set('Authorization', `Bearer ${outsiderToken}`);
+    expect(deniedList.status).toBe(403);
+
+    const deniedCreate = await request(app)
+      .post(`/api/wa/dev-main/chats/${chatJidEncoded}/pins`)
+      .set('Authorization', `Bearer ${outsiderToken}`)
+      .send({ messageId: 'm-1', content: 'Penting' });
+    expect(deniedCreate.status).toBe(403);
+
+    // Invalid payload (missing messageId) must be rejected (400)
+    const invalidRes = await request(app)
+      .post(`/api/wa/dev-main/chats/${chatJidEncoded}/pins`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ messageId: '', content: 'Tidak valid' });
+    expect(invalidRes.status).toBe(400);
+
+    // Admin pins two important messages in a group
+    const pin1 = await request(app)
+      .post(`/api/wa/dev-main/chats/${chatJidEncoded}/pins`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        messageId: 'm-important-1',
+        senderJid: '628111111111@s.whatsapp.net',
+        senderName: 'Budi',
+        content: 'Nomor rekening proyek: 1234567890',
+        messageTime: '2026-11-29T10:00:00.000Z',
+        note: 'Rekening transfer',
+      });
+    expect(pin1.status).toBe(201);
+    expect(pin1.body.pin.messageId).toBe('m-important-1');
+    expect(pin1.body.pin.pinnedByUser.username).toBe('admin');
+
+    const pin2 = await request(app)
+      .post(`/api/wa/dev-main/chats/${chatJidEncoded}/pins`)
+      .set('Authorization', `Bearer ${viewerToken}`)
+      .send({
+        messageId: 'm-important-2',
+        senderJid: '628222222222@s.whatsapp.net',
+        senderName: 'Siti',
+        content: 'Jadwal meeting Senin jam 09:00 WIB',
+        mediaType: 'image',
+        filename: 'jadwal.png',
+      });
+    expect(pin2.status).toBe(201);
+    expect(pin2.body.pin.pinnedByUser.username).toBe('viewer');
+
+    // Shared across users on the same device: viewer sees both pins
+    const listRes = await request(app)
+      .get(`/api/wa/dev-main/chats/${chatJidEncoded}/pins`)
+      .set('Authorization', `Bearer ${viewerToken}`);
+    expect(listRes.status).toBe(200);
+    expect(listRes.body.pins).toHaveLength(2);
+    expect(listRes.body.pins.map((p: { messageId: string }) => p.messageId)).toContain(
+      'm-important-1'
+    );
+    expect(listRes.body.pins.map((p: { messageId: string }) => p.messageId)).toContain(
+      'm-important-2'
+    );
+
+    // Unpin one message
+    const delRes = await request(app)
+      .delete(`/api/wa/dev-main/chats/${chatJidEncoded}/pins/m-important-1`)
+      .set('Authorization', `Bearer ${adminToken}`);
+    expect(delRes.status).toBe(200);
+    expect(delRes.body.deleted).toBe(true);
+
+    const afterDel = await request(app)
+      .get(`/api/wa/dev-main/chats/${chatJidEncoded}/pins`)
+      .set('Authorization', `Bearer ${adminToken}`);
+    expect(afterDel.status).toBe(200);
+    expect(afterDel.body.pins).toHaveLength(1);
+    expect(afterDel.body.pins[0].messageId).toBe('m-important-2');
   });
 });

@@ -13,6 +13,7 @@ import type {
   DeviceStatus,
   GowaServerRecord,
   MessageItem,
+  PinnedMessageRecord,
   SenderAgentMap,
   UserProfile,
 } from '../types/wa';
@@ -515,6 +516,51 @@ export const api = {
       {
         method: 'PATCH',
         body: JSON.stringify(payload),
+      }
+    );
+  },
+
+  async listPinnedMessages(
+    deviceId: string,
+    chatJid: string
+  ): Promise<{ pins: PinnedMessageRecord[] }> {
+    return apiFetch(
+      `/api/wa/${encodeURIComponent(deviceId)}/chats/${encodeURIComponent(chatJid)}/pins`
+    );
+  },
+
+  async pinMessage(
+    deviceId: string,
+    chatJid: string,
+    payload: {
+      messageId: string;
+      senderJid?: string;
+      senderName?: string;
+      content?: string;
+      mediaType?: string | null;
+      filename?: string | null;
+      messageTime?: string | null;
+      note?: string | null;
+    }
+  ): Promise<{ pin: PinnedMessageRecord }> {
+    return apiFetch(
+      `/api/wa/${encodeURIComponent(deviceId)}/chats/${encodeURIComponent(chatJid)}/pins`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    );
+  },
+
+  async unpinMessage(
+    deviceId: string,
+    chatJid: string,
+    messageId: string
+  ): Promise<{ deleted: boolean }> {
+    return apiFetch(
+      `/api/wa/${encodeURIComponent(deviceId)}/chats/${encodeURIComponent(chatJid)}/pins/${encodeURIComponent(messageId)}`,
+      {
+        method: 'DELETE',
       }
     );
   },

@@ -22,6 +22,7 @@ model User {
   deviceAccess    UserDeviceAccess[]
   messageLogs     MessageLog[]
   chatPreferences ChatPreference[]
+  pinnedMessages  PinnedMessage[]
 
   @@map("users")
 }
@@ -36,6 +37,7 @@ model Device {
   userAccess      UserDeviceAccess[]
   messageLogs     MessageLog[]
   chatPreferences ChatPreference[]
+  pinnedMessages  PinnedMessage[]
   savedContacts   SavedContact[]
   contactLabels   ContactLabel[]
   chatTemplates   ChatTemplate[]
@@ -93,6 +95,29 @@ model ChatPreference {
   @@unique([userId, deviceId, chatJid])
   @@index([userId, deviceId])
   @@map("chat_preferences")
+}
+
+model PinnedMessage {
+  id             String    @id @default(cuid())
+  deviceId       String    @map("device_id")
+  chatJid        String    @map("chat_jid")
+  messageId      String    @map("message_id")
+  senderJid      String    @default("") @map("sender_jid")
+  senderName     String    @default("") @map("sender_name")
+  content        String    @default("")
+  mediaType      String?   @map("media_type")
+  filename       String?
+  messageTime    DateTime? @map("message_time")
+  note           String?
+  pinnedByUserId String    @map("pinned_by_user_id")
+  pinnedAt       DateTime  @default(now()) @map("pinned_at")
+
+  device       Device @relation(fields: [deviceId], references: [id], onDelete: Cascade)
+  pinnedByUser User   @relation(fields: [pinnedByUserId], references: [id], onDelete: Cascade)
+
+  @@unique([deviceId, chatJid, messageId])
+  @@index([deviceId, chatJid])
+  @@map("pinned_messages")
 }
 
 model SavedContact {

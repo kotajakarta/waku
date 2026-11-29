@@ -51,6 +51,17 @@ const saveContactSchema = z.object({
   notes: z.string().trim().max(500).optional().nullable(),
 });
 
+const pinMessageSchema = z.object({
+  messageId: z.string().trim().min(1).max(200),
+  senderJid: z.string().trim().max(160).optional().default(''),
+  senderName: z.string().trim().max(160).optional().default(''),
+  content: z.string().max(10000).optional().default(''),
+  mediaType: z.string().trim().max(64).optional().nullable(),
+  filename: z.string().trim().max(260).optional().nullable(),
+  messageTime: z.string().datetime().optional().nullable(),
+  note: z.string().trim().max(240).optional().nullable(),
+});
+
 function normalizeContactJid(raw: string): string {
   const trimmed = raw.trim();
   if (trimmed.includes('@')) return trimmed;
@@ -461,6 +472,128 @@ export function createWaRouter(
       });
 
       res.json({ preference });
+    }
+  );
+
+  router.get(
+    '/:deviceId/chats/:jid/pins',
+    requireReadAccess,
+    async (req: Request, res: Response): Promise<void> => {
+      const chatJid = String(req.params.jid ?? '').trim();
+      if (!chatJid) {
+        res.status(400).json({ error: 'chatJid is required' });
+        return;
+      }
+
+      const pins = await prisma.pinnedMessage.findMany({
+        where: {
+          deviceId: req.deviceAccess!.deviceDbId,
+          chatJid,
+        },
+        include: {
+          pinnedByUser: { select: { id: true, name: true, username: true } },
+        },
+        orderBy: { pinnedAt: 'desc' },
+      });
+
+      res.json({ pins });
+    }
+  );
+
+  router.post(
+    '/:deviceId/chats/:jid/pins',
+    requireReadAccess,
+    async (req: Request, res: Response): Promise<void> => {
+      const chatJid = String(req.params.jid ?? '').trim();
+      if (!chatJid) {
+        res.status(400).json({ error: 'chatJid is required' });
+        return;
+      }
+
+      const parsed = pinMessageSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: 'Invalid pin message payload' });
+        return;
+      }
+
+      const data = parsed.data;
+      const parsedMessageTime = data.messageTime ? new Date(data.messageTime) : null;
+      const validMessageTime =
+        parsedMessageTime && !Number.isNaN(parsedMessageTime.getTime()) ? parsedMessageTime : null;
+
+      const pin = await prisma.pinnedMessage.upsert({
+        where: {
+          deviceId_chatJid_messageId: {
+            deviceId: req.deviceAccess!.deviceDbId,
+            chatJid,
+            messageId: data.messageId,
+          },
+        },
+        update: {
+          senderJid: data.senderJid,
+          senderName: data.senderName,
+          content: data.content,
+          mediaType: data.mediaType ?? null,
+          filename: data.filename ?? null,
+          messageTime: validMessageTime,
+          note: data.note ?? null,
+          pinnedByUserId: req.authUser!.id,
+          pinnedAt: new Date(),
+        },
+        create: {
+          deviceId: req.deviceAccess!.deviceDbId,
+          chatJid,
+          messageId: data.messageId,
+          senderJid: data.senderJid,
+          senderName: data.senderName,
+          content: data.content,
+          mediaType: data.mediaType ?? null,
+          filename: data.filename ?? null,
+          messageTime: validMessageTime,
+          note: data.note ?? null,
+          pinnedByUserId: req.authUser!.id,
+        },
+        include: {
+          pinnedByUser: { select: { id: true, name: true, username: true } },
+        },
+      });
+
+      sseHub.broadcast(req.deviceAccess!.gowaDeviceId, 'pins.updated', {
+        chatJid,
+        action: 'pinned',
+        messageId: data.messageId,
+      });
+
+      res.status(201).json({ pin });
+    }
+  );
+
+  router.delete(
+    '/:deviceId/chats/:jid/pins/:messageId',
+    requireReadAccess,
+    async (req: Request, res: Response): Promise<void> => {
+      const chatJid = String(req.params.jid ?? '').trim();
+      const messageId = String(req.params.messageId ?? '').trim();
+      if (!chatJid || !messageId) {
+        res.status(400).json({ error: 'chatJid and messageId are required' });
+        return;
+      }
+
+      await prisma.pinnedMessage.deleteMany({
+        where: {
+          deviceId: req.deviceAccess!.deviceDbId,
+          chatJid,
+          messageId,
+        },
+      });
+
+      sseHub.broadcast(req.deviceAccess!.gowaDeviceId, 'pins.updated', {
+        chatJid,
+        action: 'unpinned',
+        messageId,
+      });
+
+      res.json({ deleted: true });
     }
   );
 

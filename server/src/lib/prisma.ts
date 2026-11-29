@@ -208,13 +208,60 @@ const SQLITE_DDL_STATEMENTS: string[] = [
     "created_at" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     "updated_at" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
   );`,
+  `CREATE TABLE IF NOT EXISTS "pinned_messages" (
+    "id" TEXT NOT NULL PRIMARY KEY,
+    "device_id" TEXT NOT NULL,
+    "chat_jid" TEXT NOT NULL,
+    "message_id" TEXT NOT NULL,
+    "sender_jid" TEXT NOT NULL DEFAULT '',
+    "sender_name" TEXT NOT NULL DEFAULT '',
+    "content" TEXT NOT NULL DEFAULT '',
+    "media_type" TEXT,
+    "filename" TEXT,
+    "message_time" DATETIME,
+    "note" TEXT,
+    "pinned_by_user_id" TEXT NOT NULL,
+    "pinned_at" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT "pinned_messages_device_id_fkey" FOREIGN KEY ("device_id") REFERENCES "devices" ("id") ON DELETE CASCADE ON UPDATE CASCADE,
+    CONSTRAINT "pinned_messages_pinned_by_user_id_fkey" FOREIGN KEY ("pinned_by_user_id") REFERENCES "users" ("id") ON DELETE CASCADE ON UPDATE CASCADE
+  );`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS "pinned_messages_device_id_chat_jid_message_id_key" ON "pinned_messages"("device_id", "chat_jid", "message_id");`,
+  `CREATE INDEX IF NOT EXISTS "pinned_messages_device_id_chat_jid_idx" ON "pinned_messages"("device_id", "chat_jid");`,
+];
+
+const PG_INCREMENTAL_DDL_STATEMENTS: string[] = [
+  `CREATE TABLE IF NOT EXISTS "pinned_messages" (
+    "id" TEXT NOT NULL,
+    "device_id" TEXT NOT NULL,
+    "chat_jid" TEXT NOT NULL,
+    "message_id" TEXT NOT NULL,
+    "sender_jid" TEXT NOT NULL DEFAULT '',
+    "sender_name" TEXT NOT NULL DEFAULT '',
+    "content" TEXT NOT NULL DEFAULT '',
+    "media_type" TEXT,
+    "filename" TEXT,
+    "message_time" TIMESTAMP(3),
+    "note" TEXT,
+    "pinned_by_user_id" TEXT NOT NULL,
+    "pinned_at" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT "pinned_messages_pkey" PRIMARY KEY ("id"),
+    CONSTRAINT "pinned_messages_device_id_fkey" FOREIGN KEY ("device_id") REFERENCES "devices"("id") ON DELETE CASCADE ON UPDATE CASCADE,
+    CONSTRAINT "pinned_messages_pinned_by_user_id_fkey" FOREIGN KEY ("pinned_by_user_id") REFERENCES "users"("id") ON DELETE CASCADE ON UPDATE CASCADE
+  );`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS "pinned_messages_device_id_chat_jid_message_id_key" ON "pinned_messages"("device_id", "chat_jid", "message_id");`,
+  `CREATE INDEX IF NOT EXISTS "pinned_messages_device_id_chat_jid_idx" ON "pinned_messages"("device_id", "chat_jid");`,
 ];
 
 export async function initDatabase(prisma: PrismaClient): Promise<void> {
-  if (!isSqliteDatabaseUrl()) return;
+  if (!isSqliteDatabaseUrl()) {
+    for (const sql of PG_INCREMENTAL_DDL_STATEMENTS) {
+      await prisma.$executeRawUnsafe(sql);
+    }
+    return;
+  }
   await prisma.$executeRawUnsafe('PRAGMA foreign_keys = ON;');
   const existing = (await prisma.$queryRawUnsafe(
-    `SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'gowa_servers' LIMIT 1;`
+    `SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'pinned_messages' LIMIT 1;`
   )) as Array<{ name?: string }>;
   if (Array.isArray(existing) && existing.length > 0) {
     return;

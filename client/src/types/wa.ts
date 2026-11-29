@@ -213,3 +213,24 @@ export interface SenderAgentMap {
     username: string;
   };
 }
+
+export interface PinnedMessageRecord {
+  id: string;
+  deviceId: string;
+  chatJid: string;
+  messageId: string;
+  senderJid: string;
+  senderName: string;
+  content: string;
+  mediaType: string | null;
+  filename: string | null;
+  messageTime: string | null;
+  note: string | null;
+  pinnedByUserId: string;
+  pinnedAt: string;
+  pinnedByUser?: {
+    id: string;
+    name: string;
+    username: string;
+  };
+}
