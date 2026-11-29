@@ -114,6 +114,7 @@ export function App() {
   const isDesktopApp = Boolean(typeof window !== 'undefined' && window.wakuApp);
 
   const prevChatTimesRef = useRef<Map<string, string>>(new Map());
+  const chatsRef = useRef<ChatItem[]>([]);
   const selectedChatJidRef = useRef<string | null>(null);
   const activeDeviceIdRef = useRef<string | null>(null);
   const userIdRef = useRef<string | null>(null);
@@ -129,6 +130,7 @@ export function App() {
   const messagesAbortRef = useRef<AbortController | null>(null);
   const fetchChatsAndStatusRef = useRef<(silent?: boolean) => Promise<void>>(async () => undefined);
   const fetchMessagesRef = useRef<(silent?: boolean) => Promise<void>>(async () => undefined);
+  chatsRef.current = chats;
   selectedChatJidRef.current = selectedChat?.jid ?? null;
   activeDeviceIdRef.current = activeDevice?.gowaDeviceId ?? null;
   userIdRef.current = user?.id ?? null;
@@ -649,16 +651,17 @@ export function App() {
   }, [user?.id, activeDevice?.gowaDeviceId, updateMessagesCache]);
 
   // Background prefetch top 12 contacts (pinned & most recent) on startup with concurrency 2
+  const hasChats = chats.length > 0;
   useEffect(() => {
     const uid = user?.id;
     const devId = activeDevice?.gowaDeviceId;
-    if (!uid || !devId || chats.length === 0) return;
+    if (!uid || !devId || !hasChats) return;
 
     const scope = `${uid}:${devId}`;
     if (startupPrefetchDoneForRef.current === scope) return;
     startupPrefetchDoneForRef.current = scope;
 
-    const targets = chats
+    const targets = chatsRef.current
       .filter((c) => !c.archived && c.jid !== 'status@broadcast')
       .slice(0, 12)
       .map((c) => c.jid);
@@ -701,8 +704,12 @@ export function App() {
       cancelled = true;
       window.clearTimeout(startTimer);
       if (hideTimer !== null) window.clearTimeout(hideTimer);
+      if (completed < total && startupPrefetchDoneForRef.current === scope) {
+        startupPrefetchDoneForRef.current = null;
+      }
+      setPrefetchProgress(null);
     };
-  }, [user?.id, activeDevice?.gowaDeviceId, chats, prefetchChatMessages]);
+  }, [user?.id, activeDevice?.gowaDeviceId, hasChats, prefetchChatMessages]);
 
   // Immediately clear or restore cached messages when switching chat so stale contact's messages never flash
   useEffect(() => {
