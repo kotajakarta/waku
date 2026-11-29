@@ -232,6 +232,7 @@ function setupGowaTestApp(): {
     },
   };
 
+  const staleFutureChatTime = new Date(Date.now() + 15_000).toISOString();
   const gowaMock = {
     baseUrl: 'https://gowa.example.test',
     listDevices: async () => [],
@@ -244,10 +245,16 @@ function setupGowaTestApp(): {
     getChats: async () => ({
       data: [
         { jid: '628123456@s.whatsapp.net', name: 'Ait Hendi', last_message_time: '2026-11-28T02:00:00Z' },
+        {
+          jid: '628999000111@s.whatsapp.net',
+          name: 'Stale Unread Contact',
+          last_message_time: staleFutureChatTime,
+          unread_count: 3,
+        },
         { jid: '120363367494139018@g.us', name: 'Group 120363367494139018', last_message_time: '2026-11-28T01:50:00Z' },
         { jid: '120363170549284924@newsletter', name: 'Newsletter 120363170549284924', last_message_time: '2026-11-28T01:40:00Z' },
       ],
-      pagination: { limit: 50, offset: 0, total: 3 },
+      pagination: { limit: 50, offset: 0, total: 4 },
     }),
     getChatMessages: async () => ({
       data: [{ id: 'm1', chat_jid: '628123456@s.whatsapp.net', sender_jid: '628123456@s.whatsapp.net', content: 'Halo', is_from_me: false }],
@@ -364,7 +371,7 @@ describe('GOWA Proxy, IDOR & SSRF Guards', () => {
       .get('/api/wa/dev-main/chats')
       .set('Authorization', `Bearer ${token}`);
     expect(chatsRes.status).toBe(200);
-    expect(chatsRes.body.results.data).toHaveLength(3);
+    expect(chatsRes.body.results.data).toHaveLength(4);
 
     const sendRes = await request(app)
       .post('/api/wa/dev-main/send/message')
@@ -709,5 +716,49 @@ describe('GOWA Proxy, IDOR & SSRF Guards', () => {
       mimetype: 'image/png',
       size: validPng.length,
     });
+  });
+
+  it('keeps chat read even when GOWA still reports stale unread_count or slight future clock skew', async () => {
+    const token = await loginAs('admin', 'Admin123!');
+
+    // Initial fetch: GOWA reports unread_count: 3 with timestamp slightly ahead of local clock
+    const beforeRes = await request(app)
+      .get('/api/wa/dev-main/chats')
+      .set('Authorization', `Bearer ${token}`);
+    const beforeChat = (
+      beforeRes.body.results.data as Array<{
+        jid: string;
+        last_message_time: string;
+        is_unread?: boolean;
+        unread_count?: number;
+      }>
+    ).find((c) => c.jid === '628999000111@s.whatsapp.net');
+    expect(beforeChat?.is_unread).toBe(true);
+    expect(beforeChat?.unread_count).toBe(3);
+
+    // User reads the chat (sends markRead + lastReadAt matching the chat's last_message_time)
+    const markRes = await request(app)
+      .patch('/api/wa/dev-main/chats/628999000111%40s.whatsapp.net/preferences')
+      .set('Authorization', `Bearer ${token}`)
+      .send({
+        markRead: true,
+        markedUnread: false,
+        lastReadAt: beforeChat!.last_message_time,
+      });
+    expect(markRes.status).toBe(200);
+
+    // Subsequent poll: GOWA still returns stale unread_count: 3, but chat must remain read
+    const afterRes = await request(app)
+      .get('/api/wa/dev-main/chats')
+      .set('Authorization', `Bearer ${token}`);
+    const afterChat = (
+      afterRes.body.results.data as Array<{
+        jid: string;
+        is_unread?: boolean;
+        unread_count?: number;
+      }>
+    ).find((c) => c.jid === '628999000111@s.whatsapp.net');
+    expect(afterChat?.is_unread).toBe(false);
+    expect(afterChat?.unread_count).toBe(0);
   });
 });

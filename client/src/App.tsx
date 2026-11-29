@@ -104,6 +104,7 @@ export function App() {
   const selectedChatJidRef = useRef<string | null>(null);
   const lastReadMessageIdRef = useRef<Map<string, string>>(new Map());
   const recentlySentAtRef = useRef<Map<string, number>>(new Map());
+  const recentlyReadAtRef = useRef<Map<string, { at: number; lastMsgTime: string }>>(new Map());
   selectedChatJidRef.current = selectedChat?.jid ?? null;
 
   useEffect(() => {
@@ -214,12 +215,20 @@ export function App() {
         const prevMap = prevChatTimesRef.current;
         const hadBaseline = prevMap.size > 0;
         const newlyUnreadJids: string[] = [];
+        const autoMarkReadChats: Array<{ jid: string; lastMsgTime: string }> = [];
         const notifyChats: ChatItem[] = [];
 
         const mergedChats = incomingChats.map((chat) => {
           const prevTime = prevMap.get(chat.jid);
           const sentRecently =
             Date.now() - (recentlySentAtRef.current.get(chat.jid) ?? 0) < 10_000;
+          const recentRead = recentlyReadAtRef.current.get(chat.jid);
+          const readRecently = Boolean(
+            recentRead &&
+              Date.now() - recentRead.at < 8_000 &&
+              (!recentRead.lastMsgTime || recentRead.lastMsgTime === chat.last_message_time)
+          );
+          const isOpenActiveChat = selectedChatJidRef.current === chat.jid && !document.hidden;
           const hasArrivedNew =
             hadBaseline &&
             !sentRecently &&
@@ -227,6 +236,29 @@ export function App() {
             chat.last_message_time !== prevTime &&
             (selectedChatJidRef.current !== chat.jid || document.hidden);
           prevMap.set(chat.jid, chat.last_message_time);
+
+          if (isOpenActiveChat && (chat.is_unread || chat.marked_unread || (chat.unread_count ?? 0) > 0)) {
+            autoMarkReadChats.push({ jid: chat.jid, lastMsgTime: chat.last_message_time });
+            recentlyReadAtRef.current.set(chat.jid, {
+              at: Date.now(),
+              lastMsgTime: chat.last_message_time,
+            });
+            return {
+              ...chat,
+              is_unread: false,
+              marked_unread: false,
+              unread_count: 0,
+            };
+          }
+
+          if (readRecently) {
+            return {
+              ...chat,
+              is_unread: false,
+              marked_unread: false,
+              unread_count: 0,
+            };
+          }
 
           if (hasArrivedNew) {
             if (!chat.archived && chat.jid !== 'status@broadcast') {
@@ -258,6 +290,17 @@ export function App() {
               () => setSelectedChat(first)
             );
           }
+        }
+
+        for (const item of autoMarkReadChats) {
+          const parsedMs = item.lastMsgTime ? new Date(item.lastMsgTime).getTime() : NaN;
+          void api
+            .updateChatPreferences(activeDevice.gowaDeviceId, item.jid, {
+              markRead: true,
+              markedUnread: false,
+              ...(Number.isFinite(parsedMs) ? { lastReadAt: new Date(parsedMs).toISOString() } : {}),
+            })
+            .catch(() => undefined);
         }
 
         for (const jid of newlyUnreadJids) {
@@ -405,9 +448,32 @@ export function App() {
 
   async function handleUpdateChatPref(
     chatJid: string,
-    payload: { isPinned?: boolean; isArchived?: boolean; markedUnread?: boolean; markRead?: boolean }
+    payload: {
+      isPinned?: boolean;
+      isArchived?: boolean;
+      markedUnread?: boolean;
+      markRead?: boolean;
+      lastReadAt?: string;
+    }
   ): Promise<void> {
     if (!activeDevice) return;
+
+    const targetChat = chats.find((c) => c.jid === chatJid);
+    const requestPayload = { ...payload };
+    if (payload.markRead || payload.markedUnread === false) {
+      const candidateTime = payload.lastReadAt ?? targetChat?.last_message_time ?? '';
+      const parsedMs = candidateTime ? new Date(candidateTime).getTime() : NaN;
+      if (Number.isFinite(parsedMs)) {
+        requestPayload.lastReadAt = new Date(parsedMs).toISOString();
+      }
+      recentlyReadAtRef.current.set(chatJid, {
+        at: Date.now(),
+        lastMsgTime: targetChat?.last_message_time ?? '',
+      });
+    } else if (payload.markedUnread === true) {
+      recentlyReadAtRef.current.delete(chatJid);
+    }
+
     setChats((prev) => {
       const updated = prev.map((c) => {
         if (c.jid !== chatJid) return c;
@@ -455,7 +521,7 @@ export function App() {
     });
 
     try {
-      await api.updateChatPreferences(activeDevice.gowaDeviceId, chatJid, payload);
+      await api.updateChatPreferences(activeDevice.gowaDeviceId, chatJid, requestPayload);
     } catch {
       void fetchChatsAndStatus(true);
     }

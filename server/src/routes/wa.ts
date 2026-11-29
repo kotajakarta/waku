@@ -290,13 +290,17 @@ export function createWaRouter(
       const outgoingReadMs = lastOutgoingAt.get(`${req.deviceAccess!.deviceDbId}:${jid}`) ?? 0;
       const effectiveLastReadMs = Math.max(pref?.lastReadAt?.getTime() ?? 0, outgoingReadMs);
       const isLastFromMe = Boolean(chat.last_message_from_me);
+      const alreadyReadUpToLast = Boolean(
+        effectiveLastReadMs > 0 && (lastMsgMs === 0 || lastMsgMs <= effectiveLastReadMs)
+      );
+      const hasGowaUnread = Boolean(!isLastFromMe && baseUnread > 0 && !alreadyReadUpToLast);
       const hasNewerMessage = Boolean(
         !isLastFromMe &&
           effectiveLastReadMs > 0 &&
           lastMsgMs > 0 &&
           lastMsgMs > effectiveLastReadMs
       );
-      const isUnread = Boolean(pref?.markedUnread || baseUnread > 0 || hasNewerMessage);
+      const isUnread = Boolean(pref?.markedUnread || hasGowaUnread || hasNewerMessage);
 
       return {
         ...chat,
@@ -384,12 +388,24 @@ export function createWaRouter(
       if (parsed.data.markedUnread !== undefined) {
         updateData.markedUnread = parsed.data.markedUnread;
       }
-      if (parsed.data.lastReadAt !== undefined) {
-        updateData.lastReadAt = new Date(parsed.data.lastReadAt);
+      const requestedLastReadAt = parsed.data.lastReadAt ? new Date(parsed.data.lastReadAt) : null;
+      const resolvedMarkReadAt = parsed.data.markRead
+        ? new Date(
+            Math.max(
+              Date.now(),
+              requestedLastReadAt && !Number.isNaN(requestedLastReadAt.getTime())
+                ? requestedLastReadAt.getTime()
+                : 0
+            )
+          )
+        : null;
+
+      if (requestedLastReadAt && !Number.isNaN(requestedLastReadAt.getTime())) {
+        updateData.lastReadAt = requestedLastReadAt;
       }
-      if (parsed.data.markRead) {
+      if (resolvedMarkReadAt) {
         updateData.markedUnread = false;
-        updateData.lastReadAt = new Date();
+        updateData.lastReadAt = resolvedMarkReadAt;
       }
 
       const preference = await prisma.chatPreference.upsert({
@@ -409,11 +425,7 @@ export function createWaRouter(
           pinnedAt: parsed.data.isPinned ? new Date() : null,
           isArchived: parsed.data.isArchived ?? false,
           markedUnread: parsed.data.markRead ? false : (parsed.data.markedUnread ?? false),
-          lastReadAt: parsed.data.markRead
-            ? new Date()
-            : parsed.data.lastReadAt
-              ? new Date(parsed.data.lastReadAt)
-              : null,
+          lastReadAt: resolvedMarkReadAt ?? requestedLastReadAt,
         },
       });
 

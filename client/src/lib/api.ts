@@ -493,7 +493,13 @@ export const api = {
   async updateChatPreferences(
     deviceId: string,
     chatJid: string,
-    payload: { isPinned?: boolean; isArchived?: boolean; markedUnread?: boolean; markRead?: boolean }
+    payload: {
+      isPinned?: boolean;
+      isArchived?: boolean;
+      markedUnread?: boolean;
+      markRead?: boolean;
+      lastReadAt?: string;
+    }
   ): Promise<{
     preference: {
       isPinned: boolean;
