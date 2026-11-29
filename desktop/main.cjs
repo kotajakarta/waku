@@ -1,10 +1,15 @@
 'use strict';
 
 const { app, BrowserWindow, dialog, ipcMain, Notification, safeStorage, shell, utilityProcess } = require('electron');
+const path = require('node:path');
 
 // Pastikan identitas & AppUserModelId Windows cocok dengan appId NSIS agar Toast Notification
 // menampilkan nama "WAKU" dan icon waku.ico, bukan default "Electron".
+// Pin userData ke folder lama "waku-desktop" agar app.setName('WAKU') tidak memindahkan
+// lokasi konfigurasi, vault, dan session dari %APPDATA%\waku-desktop saat update.
+const LEGACY_USER_DATA_DIR = path.join(app.getPath('appData'), 'waku-desktop');
 app.setName('WAKU');
+app.setPath('userData', LEGACY_USER_DATA_DIR);
 if (process.platform === 'win32') {
   app.setAppUserModelId('id.waku.desktop');
 }
@@ -13,7 +18,6 @@ const fs = require('node:fs');
 const http = require('node:http');
 const net = require('node:net');
 const os = require('node:os');
-const path = require('node:path');
 const {
   encryptFileToVault,
   decryptVaultToFile,
@@ -187,10 +191,12 @@ function getDataDirCandidates() {
   const execDir = path.dirname(process.execPath);
   const userDataDir = app.getPath('userData');
   const userDataSubdir = path.join(userDataDir, 'data');
+  // Fallback untuk instalasi baru v1.3.11 yang sempat menyimpan data di %APPDATA%\WAKU\data
+  const v1311FallbackDataDir = path.join(app.getPath('appData'), 'WAKU', 'data');
 
   const raw = isPortableBuild()
-    ? [path.join(launchDir, 'data'), path.join(execDir, 'data'), userDataSubdir, userDataDir]
-    : [userDataSubdir, userDataDir, path.join(launchDir, 'data'), path.join(execDir, 'data')];
+    ? [path.join(launchDir, 'data'), path.join(execDir, 'data'), userDataSubdir, userDataDir, v1311FallbackDataDir]
+    : [userDataSubdir, userDataDir, v1311FallbackDataDir, path.join(launchDir, 'data'), path.join(execDir, 'data')];
 
   return [...new Set(raw)];
 }
