@@ -36,6 +36,7 @@ import {
   saveCachedMessages,
 } from './lib/chatCache';
 import { clearAllMediaCache } from './lib/mediaCache';
+import { flushOutbox, loadOutbox, outboxKey, saveOutbox, type OutboxItem } from './lib/outbox';
 import {
   isNotificationSoundEnabled,
   playNotificationSound,
@@ -139,6 +140,9 @@ export function App() {
   const [typingChats, setTypingChats] = useState<Record<string, TypingPresenceState>>({});
   const [receiptMap, setReceiptMap] = useState<Record<string, 'sent' | 'delivered' | 'read'>>({});
   const [pendingJumpMessageId, setPendingJumpMessageId] = useState<string | null>(null);
+  const [outbox, setOutbox] = useState<OutboxItem[]>([]);
+  const outboxRef = useRef<OutboxItem[]>([]);
+  const outboxFlushingRef = useRef(false);
   const typingTimersRef = useRef<Map<string, number>>(new Map());
 
   selectedChatJidRef.current = selectedChat?.jid ?? null;
@@ -764,6 +768,126 @@ export function App() {
       window.removeEventListener('offline', onOffline);
     };
   }, []);
+
+  // Offline send queue (outbox): persisted per user + device, flushed when connectivity returns
+  const outboxStorageKey =
+    user && activeDevice ? outboxKey(user.id, activeDevice.gowaDeviceId) : null;
+
+  const commitOutbox = useCallback(
+    (storageKey: string, next: OutboxItem[]): void => {
+      saveOutbox(window.localStorage, storageKey, next);
+      if (storageKey !== outboxStorageKey) return;
+      outboxRef.current = next;
+      setOutbox(next);
+    },
+    [outboxStorageKey]
+  );
+
+  const flushOutboxNow = useCallback(async (): Promise<void> => {
+    const storageKey = outboxStorageKey;
+    const deviceId = activeDevice?.gowaDeviceId;
+    if (!storageKey || !deviceId || outboxFlushingRef.current) return;
+    const snapshot = outboxRef.current;
+    if (!snapshot.some((item) => item.status === 'queued')) return;
+
+    outboxFlushingRef.current = true;
+    let sentAny = false;
+    try {
+      const remaining = await flushOutbox(snapshot, async (item) => {
+        await api.sendMessage(deviceId, {
+          phone: item.chatJid,
+          message: item.message,
+          reply_message_id: item.replyMessageId,
+        });
+        recentlySentAtRef.current.set(item.chatJid, Date.now());
+        sentAny = true;
+      });
+      // Keep items enqueued during the flush; drop items discarded during the flush
+      const latest = storageKey === outboxStorageKey ? outboxRef.current : snapshot;
+      const latestIds = new Set(latest.map((item) => item.id));
+      const snapshotIds = new Set(snapshot.map((item) => item.id));
+      const added = latest.filter((item) => !snapshotIds.has(item.id));
+      commitOutbox(storageKey, [
+        ...remaining.filter((item) => latestIds.has(item.id)),
+        ...added,
+      ]);
+    } finally {
+      outboxFlushingRef.current = false;
+    }
+    if (sentAny) {
+      void fetchMessagesRef.current(true);
+      void fetchChatsAndStatusRef.current(true);
+    }
+  }, [outboxStorageKey, activeDevice?.gowaDeviceId, commitOutbox]);
+
+  const flushOutboxRef = useRef(flushOutboxNow);
+  flushOutboxRef.current = flushOutboxNow;
+
+  const handleEnqueueOutbox = useCallback(
+    (item: OutboxItem): void => {
+      if (!outboxStorageKey) return;
+      commitOutbox(outboxStorageKey, [...outboxRef.current, item]);
+    },
+    [outboxStorageKey, commitOutbox]
+  );
+
+  const handleRetryOutbox = useCallback(
+    (id: string): void => {
+      if (!outboxStorageKey) return;
+      commitOutbox(
+        outboxStorageKey,
+        outboxRef.current.map((item) => {
+          if (item.id !== id) return item;
+          const { error: _previousError, ...rest } = item;
+          return { ...rest, status: 'queued' };
+        })
+      );
+      void flushOutboxRef.current();
+    },
+    [outboxStorageKey, commitOutbox]
+  );
+
+  const handleDiscardOutbox = useCallback(
+    (id: string): void => {
+      if (!outboxStorageKey) return;
+      commitOutbox(
+        outboxStorageKey,
+        outboxRef.current.filter((item) => item.id !== id)
+      );
+    },
+    [outboxStorageKey, commitOutbox]
+  );
+
+  // Load persisted outbox when user/device changes, then try to flush it
+  useEffect(() => {
+    const loaded = outboxStorageKey ? loadOutbox(window.localStorage, outboxStorageKey) : [];
+    outboxRef.current = loaded;
+    setOutbox(loaded);
+    if (loaded.length > 0) void flushOutboxRef.current();
+  }, [outboxStorageKey]);
+
+  // Flush when realtime connection is (re)established or the browser comes back online
+  useEffect(() => {
+    if (connectionState === 'connected') void flushOutboxRef.current();
+  }, [connectionState]);
+
+  useEffect(() => {
+    const onOnline = (): void => {
+      void flushOutboxRef.current();
+    };
+    window.addEventListener('online', onOnline);
+    return () => window.removeEventListener('online', onOnline);
+  }, []);
+
+  // Periodic retry while queued items remain (covers server-side outages without offline events)
+  const hasQueuedOutbox = outbox.some((item) => item.status === 'queued');
+  useEffect(() => {
+    if (!hasQueuedOutbox) return;
+    const timer = window.setInterval(() => {
+      void flushOutboxRef.current();
+    }, 15_000);
+    return () => window.clearInterval(timer);
+  }, [hasQueuedOutbox]);
 
   // Alt+ArrowUp / Alt+ArrowDown to switch between active chats like WhatsApp Desktop
   useEffect(() => {
@@ -1488,6 +1612,10 @@ export function App() {
               onOptimisticRevert={(tempId) => {
                 setMessages((prev) => prev.filter((m) => m.id !== tempId));
               }}
+              outboxItems={outbox}
+              onEnqueueOutbox={handleEnqueueOutbox}
+              onRetryOutbox={handleRetryOutbox}
+              onDiscardOutbox={handleDiscardOutbox}
               onMessageSent={() => {
                 if (selectedChat) {
                   recentlySentAtRef.current.set(selectedChat.jid, Date.now());

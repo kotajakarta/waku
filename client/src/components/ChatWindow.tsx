@@ -49,6 +49,8 @@ import {
   Film,
   Mic,
   Pencil,
+  AlertCircle,
+  RotateCcw,
 } from 'lucide-react';
 import type {
   ChatItem,
@@ -68,6 +70,7 @@ import {
   getSenderColor,
 } from '../lib/api';
 import { renderWhatsAppText } from '../lib/whatsappFormat';
+import { isRetryableSendError, type OutboxItem } from '../lib/outbox';
 import { buildMediaCacheKey } from '../lib/mediaCache';
 import { Avatar } from './Avatar';
 import { CachedAudioPlayer } from './CachedAudioPlayer';
@@ -108,6 +111,10 @@ interface ChatWindowProps {
   onMessageSent: () => void;
   onOptimisticMessage?: (msg: MessageItem) => void;
   onOptimisticRevert?: (tempId: string) => void;
+  outboxItems?: OutboxItem[];
+  onEnqueueOutbox?: (item: OutboxItem) => void;
+  onRetryOutbox?: (id: string) => void;
+  onDiscardOutbox?: (id: string) => void;
   typingState?: TypingPresenceState;
   receiptMap?: Record<string, 'sent' | 'delivered' | 'read'>;
   jumpToMessageId?: string | null;
@@ -166,6 +173,10 @@ export function ChatWindow({
   onMessageSent,
   onOptimisticMessage,
   onOptimisticRevert,
+  outboxItems,
+  onEnqueueOutbox,
+  onRetryOutbox,
+  onDiscardOutbox,
   typingState,
   receiptMap,
   jumpToMessageId,
@@ -255,6 +266,16 @@ export function ChatWindow({
     );
   }, [messages, searchText]);
 
+  const chatOutbox = useMemo(
+    () =>
+      chat
+        ? (outboxItems ?? [])
+            .filter((item) => item.chatJid === chat.jid)
+            .sort((a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime())
+        : [],
+    [outboxItems, chat]
+  );
+
   const messagesById = useMemo(() => {
     const map = new Map<string, MessageItem>();
     for (const m of messages) {
@@ -296,7 +317,7 @@ export function ChatWindow({
     if (isNearBottomRef.current && !loadingOlder) {
       bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
     }
-  }, [chat?.jid, orderedMessages.length, loadingOlder]);
+  }, [chat?.jid, orderedMessages.length, chatOutbox.length, loadingOlder]);
 
   // Auto-resize composer textarea
   useEffect(() => {
@@ -717,6 +738,21 @@ export function ChatWindow({
     setShowEmoji(false);
     setErrorMsg('');
 
+    const queueItem: OutboxItem = {
+      id: tempId.replace('optimistic-', 'outbox-'),
+      chatJid: chat.jid,
+      message: trimmed,
+      replyMessageId: currentReply?.id,
+      createdAt: new Date().toISOString(),
+      status: 'queued',
+    };
+
+    // Offline: queue immediately instead of attempting a request that will fail
+    if (onEnqueueOutbox && typeof navigator !== 'undefined' && navigator.onLine === false) {
+      onEnqueueOutbox(queueItem);
+      return;
+    }
+
     onOptimisticMessage?.({
       id: tempId,
       chat_jid: chat.jid,
@@ -736,6 +772,10 @@ export function ChatWindow({
       onMessageSent();
     } catch (err) {
       onOptimisticRevert?.(tempId);
+      if (onEnqueueOutbox && isRetryableSendError(err)) {
+        onEnqueueOutbox(queueItem);
+        return;
+      }
       setText((prev) => (prev ? prev : trimmed));
       setErrorMsg(err instanceof Error ? err.message : 'Gagal mengirim pesan');
     }
@@ -1985,6 +2025,54 @@ export function ChatWindow({
             );
           })
         )}
+        {chatOutbox.map((item) => (
+          <div key={item.id} className="flex justify-end px-1 py-0.5">
+            <div className="max-w-[75%] flex flex-col items-end gap-1">
+              <div
+                className={`rounded-lg px-3.5 py-2 text-[13.8px] leading-[1.45] break-words whitespace-pre-wrap bg-[var(--bubble-out)] text-[var(--bubble-out-fg)] shadow-xs ${
+                  item.status === 'failed' ? 'ring-1 ring-rose-500/70' : 'opacity-90'
+                }`}
+              >
+                {renderWhatsAppText(item.message, true)}
+                <div className="flex items-center justify-end gap-1 mt-0.5 text-[10.5px] text-[var(--bubble-out-muted)]">
+                  <span className="tabular-nums">{formatMessageTime(item.createdAt)}</span>
+                  {item.status === 'queued' ? (
+                    <Clock className="h-3 w-3 text-orange-200/80" aria-label="Menunggu koneksi" />
+                  ) : (
+                    <AlertCircle className="h-3 w-3 text-rose-300" aria-label="Gagal terkirim" />
+                  )}
+                </div>
+              </div>
+              {item.status === 'queued' ? (
+                <span className="text-[10.5px] text-[var(--text-muted)]">
+                  Menunggu koneksi — akan dikirim otomatis
+                </span>
+              ) : (
+                <div className="flex items-center gap-2 text-[10.5px]">
+                  <span className="text-rose-600 dark:text-rose-300 truncate max-w-[220px]" title={item.error}>
+                    Gagal: {item.error || 'tidak terkirim'}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => onRetryOutbox?.(item.id)}
+                    className="inline-flex items-center gap-1 text-[var(--accent)] hover:underline cursor-pointer"
+                  >
+                    <RotateCcw className="h-3 w-3" />
+                    Coba lagi
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onDiscardOutbox?.(item.id)}
+                    className="inline-flex items-center gap-1 text-[var(--text-muted)] hover:text-rose-600 cursor-pointer"
+                  >
+                    <Trash2 className="h-3 w-3" />
+                    Hapus
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
+        ))}
         <div ref={bottomRef} />
       </div>
 

@@ -25,6 +25,23 @@ import { api, formatChatTime, formatJidLabel, normalizePhoneNumber } from '../li
 import { searchCachedMessages, type GlobalMessageMatch } from '../lib/chatCache';
 import { Avatar } from './Avatar';
 
+type SidebarMessageMatch = GlobalMessageMatch & { chatName?: string };
+
+function mergeMessageMatches(
+  primary: SidebarMessageMatch[],
+  secondary: SidebarMessageMatch[]
+): SidebarMessageMatch[] {
+  const byKey = new Map<string, SidebarMessageMatch>();
+  for (const m of [...primary, ...secondary]) {
+    const key = `${m.chatJid}:${m.messageId}`;
+    const existing = byKey.get(key);
+    byKey.set(key, existing ? { ...m, ...existing, chatName: existing.chatName || m.chatName } : m);
+  }
+  return Array.from(byKey.values()).sort(
+    (a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime()
+  );
+}
+
 type BuiltinFilterTab = 'all' | 'unread' | 'direct' | 'groups' | 'newsletters' | 'archived';
 type FilterTab = BuiltinFilterTab | `label:${string}`;
 
@@ -120,7 +137,8 @@ export function ChatSidebar({
   const [dragOverTab, setDragOverTab] = useState<FilterTab | null>(null);
   const [crmLabels, setCrmLabels] = useState<ContactLabelItem[]>([]);
   const [draftsByJid, setDraftsByJid] = useState<Record<string, string>>({});
-  const [globalMatches, setGlobalMatches] = useState<GlobalMessageMatch[]>([]);
+  const [globalMatches, setGlobalMatches] = useState<SidebarMessageMatch[]>([]);
+  const [serverSearching, setServerSearching] = useState(false);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
 
   // Ctrl+K / Cmd+K focuses global chat & message search
@@ -144,14 +162,45 @@ export function ChatSidebar({
       return;
     }
     let active = true;
-    const timer = window.setTimeout(() => {
+    let cacheResults: SidebarMessageMatch[] = [];
+    // 1) Instant results from local IndexedDB cache
+    const cacheTimer = window.setTimeout(() => {
       void searchCachedMessages(currentUserId, devId, q, 20).then((res) => {
-        if (active) setGlobalMatches(res);
+        if (!active) return;
+        cacheResults = res;
+        setGlobalMatches((prev) => mergeMessageMatches(res, prev));
       });
     }, 180);
+    // 2) Deeper server-side search across recent chats (debounced)
+    const serverTimer = window.setTimeout(() => {
+      setServerSearching(true);
+      api
+        .searchMessages(devId, q)
+        .then((hits) => {
+          if (!active) return;
+          const serverMatches: SidebarMessageMatch[] = hits.map((h) => ({
+            chatJid: h.chatJid,
+            chatName: h.chatName,
+            messageId: h.messageId,
+            content: h.content,
+            timestamp: h.timestamp,
+            senderName: h.senderName,
+          }));
+          setGlobalMatches(mergeMessageMatches(cacheResults, serverMatches));
+        })
+        .catch(() => {
+          // Server search unavailable (offline / rate limited): keep cache results
+        })
+        .finally(() => {
+          if (active) setServerSearching(false);
+        });
+    }, 400);
+    setGlobalMatches([]);
     return () => {
       active = false;
-      window.clearTimeout(timer);
+      window.clearTimeout(cacheTimer);
+      window.clearTimeout(serverTimer);
+      setServerSearching(false);
     };
   }, [currentUserId, activeDevice?.gowaDeviceId, searchQuery]);
 
@@ -922,16 +971,19 @@ export function ChatSidebar({
         )}
 
         {/* Global Message Search Results */}
-        {searchQuery.trim().length >= 2 && globalMatches.length > 0 && (
+        {searchQuery.trim().length >= 2 && (globalMatches.length > 0 || serverSearching) && (
           <div className="border-t border-[var(--border-default)] mt-1">
-            <div className="px-3.5 py-2 text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)] bg-[var(--bg-subtle)]/70">
-              Pesan yang cocok ({globalMatches.length})
+            <div className="px-3.5 py-2 text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)] bg-[var(--bg-subtle)]/70 flex items-center justify-between">
+              <span>Pesan yang cocok ({globalMatches.length})</span>
+              {serverSearching && (
+                <span className="normal-case tracking-normal font-normal">Mencari di semua chat...</span>
+              )}
             </div>
             {globalMatches.map((match) => {
               const targetChat = chats.find((c) => c.jid === match.chatJid);
               const title = targetChat
                 ? formatJidLabel(targetChat.jid, targetChat.name)
-                : match.chatJid.replace(/@.+$/, '');
+                : match.chatName || match.chatJid.replace(/@.+$/, '');
               return (
                 <button
                   key={`${match.chatJid}:${match.messageId}`}
