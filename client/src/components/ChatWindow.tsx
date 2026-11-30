@@ -42,12 +42,21 @@ import {
   PinOff,
   ChevronDown,
   ChevronUp,
+  ChevronLeft,
+  ChevronRight,
+  ZoomIn,
+  ZoomOut,
+  Film,
+  Mic,
+  Pencil,
 } from 'lucide-react';
 import type {
   ChatItem,
+  GroupParticipantItem,
   MessageItem,
   PinnedMessageRecord,
   SenderAgentMap,
+  TypingPresenceState,
   UserDevice,
 } from '../types/wa';
 import {
@@ -59,7 +68,11 @@ import {
   getSenderColor,
 } from '../lib/api';
 import { renderWhatsAppText } from '../lib/whatsappFormat';
+import { buildMediaCacheKey } from '../lib/mediaCache';
 import { Avatar } from './Avatar';
+import { CachedAudioPlayer } from './CachedAudioPlayer';
+import { CachedImage } from './CachedImage';
+import { CachedVideoPlayer } from './CachedVideoPlayer';
 import { EmojiPicker } from './EmojiPicker';
 import { ForwardMessageModal } from './ForwardMessageModal';
 
@@ -70,11 +83,12 @@ const MAX_PENDING_FILES = 10;
 interface PendingAttachment {
   id: string;
   file: File;
-  kind: 'image' | 'file';
+  kind: 'image' | 'video' | 'file';
   previewUrl?: string;
 }
 
 interface ChatWindowProps {
+  currentUserId: string;
   activeDevice: UserDevice | null;
   chats: ChatItem[];
   chat: ChatItem | null;
@@ -94,6 +108,10 @@ interface ChatWindowProps {
   onMessageSent: () => void;
   onOptimisticMessage?: (msg: MessageItem) => void;
   onOptimisticRevert?: (tempId: string) => void;
+  typingState?: TypingPresenceState;
+  receiptMap?: Record<string, 'sent' | 'delivered' | 'read'>;
+  jumpToMessageId?: string | null;
+  onConsumeJumpToMessage?: () => void;
   onBackMobile: () => void;
 }
 
@@ -117,12 +135,18 @@ function saveDraft(deviceId: string, chatJid: string, value: string): void {
     } else {
       localStorage.removeItem(key);
     }
+    window.dispatchEvent(
+      new CustomEvent('waku:draft-changed', {
+        detail: { deviceId, chatJid, value },
+      })
+    );
   } catch {
     // ignore storage errors
   }
 }
 
 export function ChatWindow({
+  currentUserId,
   activeDevice,
   chats,
   chat,
@@ -142,11 +166,24 @@ export function ChatWindow({
   onMessageSent,
   onOptimisticMessage,
   onOptimisticRevert,
+  typingState,
+  receiptMap,
+  jumpToMessageId,
+  onConsumeJumpToMessage,
   onBackMobile,
 }: ChatWindowProps) {
   const [text, setText] = useState('');
   const [sending, setSending] = useState(false);
   const [replyTo, setReplyTo] = useState<MessageItem | null>(null);
+  const [editingMsg, setEditingMsg] = useState<MessageItem | null>(null);
+  const [groupParticipants, setGroupParticipants] = useState<GroupParticipantItem[]>([]);
+  const [mentionQuery, setMentionQuery] = useState<string | null>(null);
+  const [isRecording, setIsRecording] = useState(false);
+  const [recordingSec, setRecordingSec] = useState(0);
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const audioChunksRef = useRef<Blob[]>([]);
+  const recordingTimerRef = useRef<number | null>(null);
+  const videoInputRef = useRef<HTMLInputElement | null>(null);
   const [showEmoji, setShowEmoji] = useState(false);
   const [showAttachMenu, setShowAttachMenu] = useState(false);
   const [pendingFiles, setPendingFiles] = useState<PendingAttachment[]>([]);
@@ -161,10 +198,12 @@ export function ChatWindow({
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchText, setSearchText] = useState('');
   const [lightboxMedia, setLightboxMedia] = useState<{
+    messageId?: string;
     src: string;
     downloadSrc: string;
     filename?: string;
   } | null>(null);
+  const [lightboxZoomed, setLightboxZoomed] = useState(false);
   const [activeReactionMsgId, setActiveReactionMsgId] = useState<string | null>(null);
   const [msgContextMenu, setMsgContextMenu] = useState<{
     msg: MessageItem;
@@ -316,6 +355,62 @@ export function ChatWindow({
   }, [activeDevice?.gowaDeviceId, chat?.jid, revokeAllPendingFiles, stopTypingPresence]);
 
   // Load pinned messages for active chat
+  useEffect(() => {
+    setMentionQuery(null);
+    if (!activeDevice || !chat || !chat.jid.endsWith('@g.us')) {
+      setGroupParticipants([]);
+      return;
+    }
+    let active = true;
+    void api
+      .getGroupInfo(activeDevice.gowaDeviceId, chat.jid)
+      .then((res) => {
+        if (active) setGroupParticipants(res.group?.participants ?? []);
+      })
+      .catch(() => {
+        if (active) setGroupParticipants([]);
+      });
+    return () => {
+      active = false;
+    };
+  }, [activeDevice?.gowaDeviceId, chat?.jid]);
+
+  const mentionCandidates = useMemo(() => {
+    if (mentionQuery === null || !chat?.jid.endsWith('@g.us')) return [];
+    // Merge fetched participants with recent senders from loaded messages as fallback
+    const map = new Map<string, GroupParticipantItem>();
+    for (const p of groupParticipants) {
+      if (p.jid) map.set(p.jid, p);
+    }
+    for (const m of messages) {
+      if (!m.is_from_me && m.sender_jid && !map.has(m.sender_jid)) {
+        map.set(m.sender_jid, {
+          jid: m.sender_jid,
+          name: m.sender_display_name || m.sender_jid.replace(/@.+$/, ''),
+          isAdmin: false,
+          isSuperAdmin: false,
+        });
+      }
+    }
+    const q = mentionQuery.toLowerCase();
+    return Array.from(map.values())
+      .filter((p) => {
+        if (!q) return true;
+        return (
+          p.name.toLowerCase().includes(q) ||
+          p.jid.replace(/@.+$/, '').toLowerCase().includes(q)
+        );
+      })
+      .slice(0, 6);
+  }, [mentionQuery, groupParticipants, messages, chat?.jid]);
+
+  function handleSelectMention(participant: GroupParticipantItem): void {
+    const mentionTag = `@${participant.jid.replace(/@.+$/, '')} `;
+    setText((prev) => prev.replace(/(^|\s)@[^\s@]*$/, `$1${mentionTag}`));
+    setMentionQuery(null);
+    textareaRef.current?.focus();
+  }
+
   const fetchPinnedMessages = useCallback(async () => {
     const deviceId = activeDevice?.gowaDeviceId;
     const chatJid = chat?.jid;
@@ -415,7 +510,20 @@ export function ChatWindow({
     return true;
   }
 
-  function enqueueFiles(incoming: FileList | File[], forcedKind?: 'image' | 'file'): void {
+  useEffect(() => {
+    if (!jumpToMessageId || !chat) return;
+    const timer = window.setTimeout(() => {
+      if (jumpToMessage(jumpToMessageId)) {
+        onConsumeJumpToMessage?.();
+      }
+    }, 120);
+    return () => window.clearTimeout(timer);
+  }, [jumpToMessageId, chat?.jid, messages.length, onConsumeJumpToMessage]);
+
+  function enqueueFiles(
+    incoming: FileList | File[],
+    forcedKind?: 'image' | 'video' | 'file'
+  ): void {
     const arr = Array.from(incoming);
     if (arr.length === 0) return;
 
@@ -436,10 +544,14 @@ export function ChatWindow({
       }
       const slice = valid.slice(0, remainingSlots);
       const added: PendingAttachment[] = slice.map((file, idx) => {
+        const mime = file.type.toLowerCase();
         const isImg =
           forcedKind === 'image' ||
-          (forcedKind !== 'file' && file.type.toLowerCase().startsWith('image/'));
-        const kind: 'image' | 'file' = isImg ? 'image' : 'file';
+          (!forcedKind && mime.startsWith('image/'));
+        const isVid =
+          forcedKind === 'video' ||
+          (!forcedKind && mime.startsWith('video/'));
+        const kind: 'image' | 'video' | 'file' = isImg ? 'image' : isVid ? 'video' : 'file';
         return {
           id: `${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 7)}`,
           file,
@@ -569,6 +681,25 @@ export function ChatWindow({
     const trimmed = text.trim();
     if (!trimmed) return;
 
+    // Handle Edit Message mode
+    if (editingMsg) {
+      const targetMsg = editingMsg;
+      setSending(true);
+      setErrorMsg('');
+      try {
+        await api.editMessage(activeDevice.gowaDeviceId, targetMsg.id, chat.jid, trimmed);
+        setEditingMsg(null);
+        setText('');
+        saveDraft(activeDevice.gowaDeviceId, chat.jid, '');
+        onMessageSent();
+      } catch (err) {
+        setErrorMsg(err instanceof Error ? err.message : 'Gagal mengedit pesan');
+      } finally {
+        setSending(false);
+      }
+      return;
+    }
+
     const currentReply = replyTo;
     const tempId = `optimistic-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
 
@@ -610,7 +741,52 @@ export function ChatWindow({
     }
   }
 
+  // Desktop keyboard shortcuts: Ctrl+F (in-chat search), Escape (cancel edit/reply/search)
+  useEffect(() => {
+    const onShortcut = (e: globalThis.KeyboardEvent): void => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') {
+        if (!chat) return;
+        e.preventDefault();
+        setSearchOpen(true);
+        return;
+      }
+      if (e.key === 'Escape') {
+        if (lightboxMedia) {
+          setLightboxZoomed(false);
+          setLightboxMedia(null);
+          return;
+        }
+        if (searchOpen) {
+          setSearchOpen(false);
+          setSearchText('');
+          return;
+        }
+        if (editingMsg) {
+          setEditingMsg(null);
+          setText('');
+          return;
+        }
+        if (replyTo) {
+          setReplyTo(null);
+        }
+      }
+    };
+    window.addEventListener('keydown', onShortcut);
+    return () => window.removeEventListener('keydown', onShortcut);
+  }, [chat, lightboxMedia, searchOpen, editingMsg, replyTo]);
+
   function handleKeyDown(e: KeyboardEvent<HTMLTextAreaElement>): void {
+    if (e.key === 'ArrowUp' && !text.trim() && !editingMsg && !replyTo && canSend) {
+      const lastOwnText = [...messages]
+        .reverse()
+        .find((m) => m.is_from_me && !m.media_type && m.content && !m.id.startsWith('optimistic-'));
+      if (lastOwnText) {
+        e.preventDefault();
+        setEditingMsg(lastOwnText);
+        setText(lastOwnText.content);
+        return;
+      }
+    }
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
       if (pendingFiles.length > 0 && !text.trim()) {
@@ -621,13 +797,115 @@ export function ChatWindow({
     }
   }
 
-  function handleFileSelected(e: ChangeEvent<HTMLInputElement>, kind: 'image' | 'file'): void {
+  function handleFileSelected(
+    e: ChangeEvent<HTMLInputElement>,
+    kind: 'image' | 'video' | 'file'
+  ): void {
     const files = e.target.files;
     if (files && files.length > 0) {
       enqueueFiles(files, kind);
     }
     e.target.value = '';
     setShowAttachMenu(false);
+  }
+
+  function cleanupRecording(): void {
+    if (recordingTimerRef.current !== null) {
+      window.clearInterval(recordingTimerRef.current);
+      recordingTimerRef.current = null;
+    }
+    const rec = mediaRecorderRef.current;
+    if (rec) {
+      try {
+        rec.stream.getTracks().forEach((t) => t.stop());
+      } catch {
+        // ignore track stop error
+      }
+      mediaRecorderRef.current = null;
+    }
+    audioChunksRef.current = [];
+    setIsRecording(false);
+    setRecordingSec(0);
+  }
+
+  async function handleStartRecording(): Promise<void> {
+    if (!activeDevice || !chat || !canSend || isRecording) return;
+    if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
+      setErrorMsg('Browser ini tidak mendukung perekaman audio (Voice Note).');
+      return;
+    }
+    setErrorMsg('');
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const preferredMime = MediaRecorder.isTypeSupported('audio/ogg;codecs=opus')
+        ? 'audio/ogg;codecs=opus'
+        : MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
+          ? 'audio/webm;codecs=opus'
+          : '';
+      const recorder = preferredMime
+        ? new MediaRecorder(stream, { mimeType: preferredMime })
+        : new MediaRecorder(stream);
+
+      audioChunksRef.current = [];
+      recorder.ondataavailable = (ev) => {
+        if (ev.data.size > 0) audioChunksRef.current.push(ev.data);
+      };
+      mediaRecorderRef.current = recorder;
+      recorder.start();
+      setIsRecording(true);
+      setRecordingSec(0);
+      recordingTimerRef.current = window.setInterval(() => {
+        setRecordingSec((s) => s + 1);
+      }, 1000);
+    } catch {
+      setErrorMsg('Izin mikrofon ditolak atau mikrofon tidak tersedia.');
+    }
+  }
+
+  function handleCancelRecording(): void {
+    const rec = mediaRecorderRef.current;
+    if (rec && rec.state !== 'inactive') {
+      rec.onstop = null;
+      try {
+        rec.stop();
+      } catch {
+        // ignore
+      }
+    }
+    cleanupRecording();
+  }
+
+  function handleSendRecording(): void {
+    const rec = mediaRecorderRef.current;
+    if (!rec || !activeDevice || !chat) {
+      cleanupRecording();
+      return;
+    }
+    const deviceId = activeDevice.gowaDeviceId;
+    const chatJid = chat.jid;
+    rec.onstop = () => {
+      const mime = rec.mimeType || 'audio/ogg';
+      const ext = mime.includes('webm') ? 'webm' : 'ogg';
+      const blob = new Blob(audioChunksRef.current, { type: mime });
+      cleanupRecording();
+      if (blob.size < 200) return;
+      setSending(true);
+      setErrorMsg('');
+      void api
+        .sendAudio(deviceId, chatJid, blob, `voice-note-${Date.now()}.${ext}`)
+        .then(() => {
+          onMessageSent();
+        })
+        .catch((err) => {
+          setErrorMsg(err instanceof Error ? err.message : 'Gagal mengirim pesan suara');
+        })
+        .finally(() => {
+          setSending(false);
+        });
+    };
+    if (rec.state !== 'inactive') {
+      rec.stop();
+    }
   }
 
   async function handleSendPendingFiles(): Promise<void> {
@@ -655,6 +933,14 @@ export function ChatWindow({
         };
         if (item.kind === 'image') {
           await api.sendImage(
+            activeDevice.gowaDeviceId,
+            chat.jid,
+            item.file,
+            itemCaption,
+            onProgress
+          );
+        } else if (item.kind === 'video') {
+          await api.sendVideo(
             activeDevice.gowaDeviceId,
             chat.jid,
             item.file,
@@ -885,8 +1171,16 @@ export function ChatWindow({
                 {isGroup ? 'Grup' : isNewsletter ? 'Newsletter' : 'Kontak'}
               </span>
             </div>
-            <div className="text-[11px] text-[var(--text-muted)] font-mono truncate">
-              {chat.jid.replace(/@.+$/, '')}
+            <div className="text-[11px] truncate">
+              {typingState ? (
+                <span className="text-[#10b981] font-medium italic">
+                  {typingState === 'recording' ? 'sedang merekam audio...' : 'sedang mengetik...'}
+                </span>
+              ) : (
+                <span className="text-[var(--text-muted)] font-mono">
+                  {chat.jid.replace(/@.+$/, '')}
+                </span>
+              )}
             </div>
           </div>
         </div>
@@ -1478,13 +1772,20 @@ export function ChatWindow({
                       {mediaSrc &&
                         !mediaType.includes('once') &&
                         (mediaType.includes('image') || mediaType === 'sticker') && (
-                          <img
+                          <CachedImage
+                            cacheKey={buildMediaCacheKey(
+                              currentUserId,
+                              activeDevice.gowaDeviceId,
+                              msg.id
+                            )}
                             src={mediaSrc}
                             alt={msg.filename || 'media'}
                             onClick={(e) => {
                               if (selectMode) return;
                               e.stopPropagation();
+                              setLightboxZoomed(false);
                               setLightboxMedia({
+                                messageId: msg.id,
                                 src: mediaSrc,
                                 downloadSrc,
                                 filename: msg.filename,
@@ -1495,17 +1796,29 @@ export function ChatWindow({
                         )}
 
                       {mediaSrc && !mediaType.includes('once') && mediaType.includes('video') && (
-                        <video
+                        <CachedVideoPlayer
+                          cacheKey={buildMediaCacheKey(
+                            currentUserId,
+                            activeDevice.gowaDeviceId,
+                            msg.id
+                          )}
                           src={mediaSrc}
-                          controls
-                          preload="metadata"
-                          playsInline
-                          className="max-h-72 rounded-md mb-1.5 bg-black"
+                          filename={msg.filename}
+                          fileLength={msg.file_length}
+                          isOut={isOut}
                         />
                       )}
 
                       {mediaSrc && !mediaType.includes('once') && mediaType.includes('audio') && (
-                        <audio src={mediaSrc} controls preload="metadata" className="max-w-full mb-1.5" />
+                        <CachedAudioPlayer
+                          cacheKey={buildMediaCacheKey(
+                            currentUserId,
+                            activeDevice.gowaDeviceId,
+                            msg.id
+                          )}
+                          src={mediaSrc}
+                          isOut={isOut}
+                        />
                       )}
 
                       {mediaSrc &&
@@ -1580,6 +1893,15 @@ export function ChatWindow({
                             {agent.name}
                           </span>
                         )}
+                        {(msg.is_edited || msg.edited) && (
+                          <span
+                            className={`text-[10px] italic ${
+                              isOut ? 'text-[var(--bubble-out-muted)]' : 'text-[var(--text-muted)]'
+                            }`}
+                          >
+                            Diedit
+                          </span>
+                        )}
                         <span
                           className={`text-[10.5px] tabular-nums ${
                             isOut ? 'text-[var(--bubble-out-muted)]' : 'text-[var(--text-muted)]'
@@ -1587,12 +1909,54 @@ export function ChatWindow({
                         >
                           {formatMessageTime(msg.timestamp)}
                         </span>
-                        {isOut &&
-                          (msg.id.startsWith('optimistic-') ? (
-                            <Clock className="h-3 w-3 text-orange-200/80 animate-pulse" />
-                          ) : (
-                            <CheckCheck className="h-3.5 w-3.5 text-orange-300" />
-                          ))}
+                        {isOut && (() => {
+                          if (msg.id.startsWith('optimistic-')) {
+                            return (
+                              <Clock
+                                className="h-3 w-3 text-orange-200/80 animate-pulse"
+                                aria-label="Mengirim"
+                              />
+                            );
+                          }
+                          const liveReceipt = receiptMap?.[msg.id];
+                          const rawStatus = String(msg.status ?? msg.ack ?? '').toLowerCase();
+                          const isRead =
+                            liveReceipt === 'read' ||
+                            msg.is_read === true ||
+                            rawStatus === 'read' ||
+                            rawStatus === 'played' ||
+                            rawStatus === '3' ||
+                            rawStatus === '4';
+                          const isDelivered =
+                            liveReceipt === 'delivered' ||
+                            rawStatus === 'delivered' ||
+                            rawStatus === '2';
+                          const isSentOnly =
+                            liveReceipt === 'sent' || rawStatus === 'sent' || rawStatus === '1';
+
+                          if (isRead) {
+                            return (
+                              <CheckCheck
+                                className="h-3.5 w-3.5 text-sky-400"
+                                aria-label="Dibaca"
+                              />
+                            );
+                          }
+                          if (isDelivered || !isSentOnly) {
+                            return (
+                              <CheckCheck
+                                className="h-3.5 w-3.5 text-orange-200/85"
+                                aria-label="Terkirim"
+                              />
+                            );
+                          }
+                          return (
+                            <Check
+                              className="h-3.5 w-3.5 text-orange-200/85"
+                              aria-label="Terkirim ke server"
+                            />
+                          );
+                        })()}
                       </div>
                     </div>
 
@@ -1821,6 +2185,14 @@ export function ChatWindow({
                 </button>
                 <button
                   type="button"
+                  onClick={() => videoInputRef.current?.click()}
+                  className="w-full px-3.5 py-2 text-xs font-medium flex items-center gap-2.5 hover:bg-[var(--bg-hover)] cursor-pointer"
+                >
+                  <Film className="h-4 w-4 text-violet-500" />
+                  <span>Video</span>
+                </button>
+                <button
+                  type="button"
                   onClick={() => fileInputRef.current?.click()}
                   className="w-full px-3.5 py-2 text-xs font-medium flex items-center gap-2.5 hover:bg-[var(--bg-hover)] cursor-pointer"
                 >
@@ -1839,6 +2211,14 @@ export function ChatWindow({
               onChange={(e) => handleFileSelected(e, 'image')}
             />
             <input
+              ref={videoInputRef}
+              type="file"
+              accept="video/*"
+              multiple
+              className="hidden"
+              onChange={(e) => handleFileSelected(e, 'video')}
+            />
+            <input
               ref={fileInputRef}
               type="file"
               multiple
@@ -1847,7 +2227,31 @@ export function ChatWindow({
             />
 
             <div className="rounded-lg border border-[var(--border-default)] bg-[var(--bg-input)] focus-within:border-[var(--primary)] focus-within:ring-2 focus-within:ring-[var(--primary)]/15 transition overflow-hidden">
-              {replyTo && (
+              {editingMsg && (
+                <div className="px-3 py-2 bg-amber-500/10 border-b border-amber-500/25 flex items-center justify-between gap-3">
+                  <div className="border-l-2 border-amber-500 pl-2.5 min-w-0 flex-1">
+                    <div className="text-[11px] font-semibold text-amber-600 dark:text-amber-400 flex items-center gap-1">
+                      <Pencil className="h-3 w-3" />
+                      <span>Mengedit pesan</span>
+                    </div>
+                    <div className="text-xs text-[var(--text-muted)] truncate">
+                      {editingMsg.content}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditingMsg(null);
+                      setText('');
+                    }}
+                    className="p-1 rounded hover:bg-[var(--bg-hover)] cursor-pointer"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              )}
+
+              {replyTo && !editingMsg && (
                 <div className="px-3 py-2 bg-[var(--bg-subtle)] border-b border-[var(--border-default)] flex items-center justify-between gap-3">
                   <div className="border-l-2 border-[var(--accent)] pl-2.5 min-w-0 flex-1">
                     <div className="text-[11px] font-semibold text-[var(--accent)]">
@@ -1870,6 +2274,27 @@ export function ChatWindow({
                 </div>
               )}
 
+              {mentionCandidates.length > 0 && (
+                <div className="border-b border-[var(--border-default)] bg-[var(--bg-surface)] max-h-44 overflow-y-auto">
+                  <div className="px-3 py-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)] bg-[var(--bg-subtle)]">
+                    Sebut anggota grup
+                  </div>
+                  {mentionCandidates.map((p) => (
+                    <button
+                      key={p.jid}
+                      type="button"
+                      onClick={() => handleSelectMention(p)}
+                      className="w-full px-3 py-1.5 text-left text-xs hover:bg-[var(--bg-hover)] flex items-center justify-between gap-2 cursor-pointer"
+                    >
+                      <span className="font-medium truncate">{p.name}</span>
+                      <span className="text-[10.5px] font-mono text-[var(--text-muted)] shrink-0">
+                        @{p.jid.replace(/@.+$/, '')}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              )}
+
               <textarea
                 ref={textareaRef}
                 rows={1}
@@ -1878,6 +2303,12 @@ export function ChatWindow({
                   const nextVal = e.target.value;
                   setText(nextVal);
                   triggerTypingPresence(nextVal);
+                  if (chat.jid.endsWith('@g.us')) {
+                    const match = nextVal.match(/(?:^|\s)@([^\s@]*)$/);
+                    setMentionQuery(match ? match[1] ?? '' : null);
+                  } else {
+                    setMentionQuery(null);
+                  }
                 }}
                 onKeyDown={handleKeyDown}
                 onPaste={handlePaste}
@@ -1942,19 +2373,54 @@ export function ChatWindow({
                   </button>
                 </div>
 
-                <button
-                  type="button"
-                  disabled={sending || !text.trim()}
-                  onClick={() => void handleSendText()}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-md bg-[var(--primary)] hover:bg-[var(--primary-hover)] text-white text-xs font-medium transition disabled:opacity-40 cursor-pointer"
-                >
-                  {sending ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                  ) : (
-                    <Send className="h-3.5 w-3.5" />
-                  )}
-                  <span>Kirim</span>
-                </button>
+                {isRecording ? (
+                  <div className="flex items-center gap-2">
+                    <span className="inline-flex items-center gap-1.5 text-xs font-medium text-rose-500 tabular-nums">
+                      <span className="h-2 w-2 rounded-full bg-rose-500 animate-pulse" />
+                      {Math.floor(recordingSec / 60)}:{String(recordingSec % 60).padStart(2, '0')}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={handleCancelRecording}
+                      className="px-2.5 py-1.5 rounded-md border border-[var(--border-default)] hover:bg-rose-500/10 text-rose-600 dark:text-rose-400 text-xs font-medium cursor-pointer"
+                    >
+                      Batal
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleSendRecording}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-md bg-[var(--primary)] hover:bg-[var(--primary-hover)] text-white text-xs font-medium cursor-pointer"
+                    >
+                      <Send className="h-3.5 w-3.5" />
+                      <span>Kirim Suara</span>
+                    </button>
+                  </div>
+                ) : !text.trim() && !editingMsg ? (
+                  <button
+                    type="button"
+                    disabled={sending}
+                    onClick={() => void handleStartRecording()}
+                    title="Rekam Pesan Suara (Voice Note)"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-[var(--bg-hover)] hover:bg-[var(--primary)] hover:text-white text-[var(--text-primary)] text-xs font-medium transition cursor-pointer disabled:opacity-40"
+                  >
+                    <Mic className="h-3.5 w-3.5" />
+                    <span className="hidden sm:inline">Rekam</span>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={sending || !text.trim()}
+                    onClick={() => void handleSendText()}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-md bg-[var(--primary)] hover:bg-[var(--primary-hover)] text-white text-xs font-medium transition disabled:opacity-40 cursor-pointer"
+                  >
+                    {sending ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Send className="h-3.5 w-3.5" />
+                    )}
+                    <span>{editingMsg ? 'Simpan Edit' : 'Kirim'}</span>
+                  </button>
+                )}
               </div>
             </div>
           </div>
@@ -2084,6 +2550,23 @@ export function ChatWindow({
           {canSend && msgContextMenu.msg.is_from_me && (
             <>
               <div className="my-1 border-t border-[var(--border-default)]" />
+              {!msgContextMenu.msg.media_type && msgContextMenu.msg.content && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const target = msgContextMenu.msg;
+                    setEditingMsg(target);
+                    setReplyTo(null);
+                    setText(target.content);
+                    setMsgContextMenu(null);
+                    textareaRef.current?.focus();
+                  }}
+                  className="w-full px-3.5 py-2 text-left flex items-center gap-2.5 hover:bg-[var(--bg-hover)] transition cursor-pointer"
+                >
+                  <Pencil className="h-3.5 w-3.5 text-amber-500" />
+                  <span>Edit pesan</span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => {
@@ -2116,29 +2599,146 @@ export function ChatWindow({
         />
       )}
 
-      {/* Lightbox */}
-      {lightboxMedia && (
-        <div
-          onClick={() => setLightboxMedia(null)}
-          className="fixed inset-0 z-50 bg-slate-950/85 flex flex-col items-center justify-center p-6 cursor-zoom-out gap-4"
-        >
-          <img
-            src={lightboxMedia.src}
-            alt={lightboxMedia.filename || 'preview'}
-            onClick={(e) => e.stopPropagation()}
-            className="max-h-[82vh] max-w-[90vw] rounded-lg object-contain cursor-default"
-          />
-          <a
-            href={lightboxMedia.downloadSrc}
-            download={lightboxMedia.filename || true}
-            onClick={(e) => e.stopPropagation()}
-            className="inline-flex items-center gap-2 px-4 py-2 rounded-md bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white font-medium text-xs transition"
+      {/* Lightbox with Gallery Navigation & Zoom */}
+      {lightboxMedia && (() => {
+        const galleryItems = messages
+          .filter((m) => {
+            const mt = (m.media_type || '').toLowerCase();
+            return !mt.includes('once') && (mt.includes('image') || mt === 'sticker');
+          })
+          .map((m) => {
+            const jid = m.chat_jid || chat.jid;
+            return {
+              messageId: m.id,
+              src: buildMessageMediaUrl(activeDevice.gowaDeviceId, m.id, jid, {
+                filename: m.filename,
+              }),
+              downloadSrc: buildMessageMediaUrl(activeDevice.gowaDeviceId, m.id, jid, {
+                filename: m.filename,
+                download: true,
+              }),
+              filename: m.filename,
+            };
+          });
+        const currentIdx = lightboxMedia.messageId
+          ? galleryItems.findIndex((item) => item.messageId === lightboxMedia.messageId)
+          : -1;
+        const canPrev = currentIdx > 0;
+        const canNext = currentIdx >= 0 && currentIdx < galleryItems.length - 1;
+
+        return (
+          <div
+            onClick={() => {
+              setLightboxZoomed(false);
+              setLightboxMedia(null);
+            }}
+            onKeyDown={(e) => {
+              if (e.key === 'ArrowLeft' && canPrev) {
+                e.preventDefault();
+                setLightboxZoomed(false);
+                setLightboxMedia(galleryItems[currentIdx - 1]!);
+              } else if (e.key === 'ArrowRight' && canNext) {
+                e.preventDefault();
+                setLightboxZoomed(false);
+                setLightboxMedia(galleryItems[currentIdx + 1]!);
+              } else if (e.key === 'Escape') {
+                setLightboxZoomed(false);
+                setLightboxMedia(null);
+              }
+            }}
+            tabIndex={0}
+            className="fixed inset-0 z-50 bg-slate-950/90 flex flex-col items-center justify-center p-6 gap-4 outline-none"
           >
-            <Download className="h-4 w-4" />
-            Unduh {lightboxMedia.filename || 'Media'}
-          </a>
-        </div>
-      )}
+            {/* Top Toolbar */}
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="absolute top-4 inset-x-6 flex items-center justify-between text-white"
+            >
+              <div className="text-xs font-medium text-white/80 truncate max-w-[50vw]">
+                {currentIdx >= 0 && galleryItems.length > 1
+                  ? `${currentIdx + 1} / ${galleryItems.length} · `
+                  : ''}
+                {lightboxMedia.filename || 'Media'}
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setLightboxZoomed((z) => !z)}
+                  title={lightboxZoomed ? 'Perkecil' : 'Perbesar'}
+                  className="p-2 rounded-md bg-white/10 hover:bg-white/20 text-white cursor-pointer"
+                >
+                  {lightboxZoomed ? <ZoomOut className="h-4 w-4" /> : <ZoomIn className="h-4 w-4" />}
+                </button>
+                <a
+                  href={lightboxMedia.downloadSrc}
+                  download={lightboxMedia.filename || true}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-md bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white font-medium text-xs transition"
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  <span>Unduh</span>
+                </a>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setLightboxZoomed(false);
+                    setLightboxMedia(null);
+                  }}
+                  aria-label="Tutup pratinjau"
+                  className="p-2 rounded-md bg-white/10 hover:bg-white/20 text-white cursor-pointer"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+            </div>
+
+            {canPrev && (
+              <button
+                type="button"
+                aria-label="Media sebelumnya"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setLightboxZoomed(false);
+                  setLightboxMedia(galleryItems[currentIdx - 1]!);
+                }}
+                className="absolute left-4 top-1/2 -translate-y-1/2 p-2.5 rounded-full bg-white/15 hover:bg-white/25 text-white cursor-pointer transition"
+              >
+                <ChevronLeft className="h-6 w-6" />
+              </button>
+            )}
+
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="overflow-auto max-h-[80vh] max-w-[88vw] flex items-center justify-center"
+            >
+              <img
+                src={lightboxMedia.src}
+                alt={lightboxMedia.filename || 'preview'}
+                onClick={() => setLightboxZoomed((z) => !z)}
+                className={`rounded-lg object-contain transition-transform duration-200 ${
+                  lightboxZoomed
+                    ? 'scale-150 cursor-zoom-out'
+                    : 'max-h-[78vh] max-w-[86vw] cursor-zoom-in'
+                }`}
+              />
+            </div>
+
+            {canNext && (
+              <button
+                type="button"
+                aria-label="Media berikutnya"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setLightboxZoomed(false);
+                  setLightboxMedia(galleryItems[currentIdx + 1]!);
+                }}
+                className="absolute right-4 top-1/2 -translate-y-1/2 p-2.5 rounded-full bg-white/15 hover:bg-white/25 text-white cursor-pointer transition"
+              >
+                <ChevronRight className="h-6 w-6" />
+              </button>
+            )}
+          </div>
+        );
+      })()}
     </section>
   );
 }

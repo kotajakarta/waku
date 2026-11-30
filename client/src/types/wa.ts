@@ -88,6 +88,9 @@ export interface MessageReaction {
   timestamp?: string;
 }
 
+export type MessageReceiptStatus = 'pending' | 'sent' | 'delivered' | 'read';
+export type TypingPresenceState = 'typing' | 'recording';
+
 export interface MessageItem {
   id: string;
   chat_jid: string;
@@ -102,11 +105,31 @@ export interface MessageItem {
   file_length?: number;
   reactions?: MessageReaction[];
   quoted_message_id?: string;
+  ack?: number | string;
+  status?: string;
+  is_read?: boolean;
+  is_edited?: boolean;
+  edited?: boolean;
 }
 
 export interface ContactItem {
   jid: string;
   name: string;
+}
+
+export interface GroupParticipantItem {
+  jid: string;
+  name: string;
+  isAdmin: boolean;
+  isSuperAdmin: boolean;
+}
+
+export interface GroupInfoRecord {
+  jid: string;
+  name: string;
+  topic: string;
+  participantCount: number;
+  participants: GroupParticipantItem[];
 }
 
 export interface ContactLabelItem {

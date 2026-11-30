@@ -57,6 +57,20 @@ export interface GowaClient {
     deviceId: string,
     payload: { phone: string; caption?: string; file: Buffer; filename: string; mimetype: string }
   ): Promise<unknown>;
+  sendVideo(
+    deviceId: string,
+    payload: { phone: string; caption?: string; file: Buffer; filename: string; mimetype: string }
+  ): Promise<unknown>;
+  sendAudio(
+    deviceId: string,
+    payload: { phone: string; file: Buffer; filename: string; mimetype: string }
+  ): Promise<unknown>;
+  editMessage(
+    deviceId: string,
+    messageId: string,
+    payload: { phone: string; message: string }
+  ): Promise<unknown>;
+  getGroupInfo(deviceId: string, groupId: string): Promise<unknown>;
   reactMessage(
     deviceId: string,
     messageId: string,
@@ -304,6 +318,46 @@ export function createGowaClient(config: GowaClientConfig): GowaClient {
         deviceId,
         formData: form,
       });
+    },
+
+    async sendVideo(deviceId, payload): Promise<unknown> {
+      const form = new FormData();
+      form.append('phone', payload.phone);
+      if (payload.caption) form.append('caption', payload.caption);
+      const blob = new Blob([new Uint8Array(payload.file)], { type: payload.mimetype });
+      form.append('video', blob, payload.filename);
+      return requestJson('/send/video', {
+        method: 'POST',
+        deviceId,
+        formData: form,
+        timeoutMs: 60_000,
+      });
+    },
+
+    async sendAudio(deviceId, payload): Promise<unknown> {
+      const form = new FormData();
+      form.append('phone', payload.phone);
+      const blob = new Blob([new Uint8Array(payload.file)], { type: payload.mimetype });
+      form.append('audio', blob, payload.filename);
+      return requestJson('/send/audio', {
+        method: 'POST',
+        deviceId,
+        formData: form,
+        timeoutMs: 30_000,
+      });
+    },
+
+    async editMessage(deviceId, messageId, payload): Promise<unknown> {
+      return requestJson(`/message/${encodeURIComponent(messageId)}/update`, {
+        method: 'POST',
+        deviceId,
+        body: payload,
+      });
+    },
+
+    async getGroupInfo(deviceId, groupId): Promise<unknown> {
+      const qs = new URLSearchParams({ group_id: groupId });
+      return requestJson(`/group/info?${qs.toString()}`, { deviceId, timeoutMs: 10_000 });
     },
 
     async reactMessage(deviceId, messageId, payload): Promise<unknown> {

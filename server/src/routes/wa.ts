@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import fs from 'node:fs';
 import path from 'node:path';
 import { Router, type Request, type Response } from 'express';
 import multer from 'multer';
@@ -10,7 +11,15 @@ import {
   requireAdmin,
 } from '../middleware/auth.js';
 import { isAllowedMediaUrl, type GowaClient } from '../services/gowaClient.js';
+import {
+  createDefaultMediaCache,
+  type CachedMediaEntry,
+  type MediaDiskCache,
+} from '../services/mediaCache.js';
 import type { SseHub } from '../services/sseHub.js';
+
+class MediaNotFoundError extends Error {}
+class MediaBadRequestError extends Error {}
 
 const upload = multer({
   storage: multer.memoryStorage(),
@@ -30,6 +39,11 @@ const reactSchema = z.object({
 
 const phoneOnlySchema = z.object({
   phone: z.string().trim().min(3),
+});
+
+const editMessageSchema = z.object({
+  phone: z.string().trim().min(3),
+  message: z.string().trim().min(1).max(10000),
 });
 
 const presenceSchema = z.object({
@@ -88,7 +102,8 @@ export function createWaRouter(
   prisma: PrismaClient,
   gowa: GowaClient,
   sseHub: SseHub,
-  jwtSecret: string
+  jwtSecret: string,
+  mediaCache: MediaDiskCache = createDefaultMediaCache()
 ): Router {
   const router = Router();
   const requireAuth = createRequireAuth(prisma, jwtSecret);
@@ -790,6 +805,179 @@ export function createWaRouter(
   );
 
   router.post(
+    '/:deviceId/send/video',
+    requireSendAccess,
+    upload.single('video'),
+    async (req: Request, res: Response): Promise<void> => {
+      const phone = typeof req.body.phone === 'string' ? req.body.phone.trim() : '';
+      const caption = typeof req.body.caption === 'string' ? req.body.caption : undefined;
+      if (!phone || !req.file) {
+        res.status(400).json({ error: 'phone and video are required' });
+        return;
+      }
+      const mime = (req.file.mimetype || '').toLowerCase();
+      if (!mime.startsWith('video/')) {
+        res.status(400).json({ error: 'Uploaded file must be a video' });
+        return;
+      }
+
+      const results = (await gowa.sendVideo(req.deviceAccess!.gowaDeviceId, {
+        phone,
+        caption,
+        file: req.file.buffer,
+        filename: req.file.originalname || 'video.mp4',
+        mimetype: req.file.mimetype || 'video/mp4',
+      })) as Record<string, unknown>;
+
+      const gowaMessageId =
+        typeof results?.message_id === 'string' ? results.message_id : null;
+
+      recordOutgoingRead(req.authUser!.id, req.deviceAccess!.deviceDbId, phone);
+
+      await prisma.messageLog.create({
+        data: {
+          userId: req.authUser!.id,
+          deviceId: req.deviceAccess!.deviceDbId,
+          chatJid: phone,
+          gowaMessageId,
+          messageType: 'video',
+        },
+      });
+
+      sseHub.broadcast(req.deviceAccess!.gowaDeviceId, 'chat_update', {
+        chatJid: phone,
+        messageId: gowaMessageId,
+      });
+
+      res.json({ results });
+    }
+  );
+
+  router.post(
+    '/:deviceId/send/audio',
+    requireSendAccess,
+    upload.single('audio'),
+    async (req: Request, res: Response): Promise<void> => {
+      const phone = typeof req.body.phone === 'string' ? req.body.phone.trim() : '';
+      if (!phone || !req.file) {
+        res.status(400).json({ error: 'phone and audio are required' });
+        return;
+      }
+      const mime = (req.file.mimetype || '').toLowerCase();
+      if (!mime.startsWith('audio/') && mime !== 'video/webm') {
+        res.status(400).json({ error: 'Uploaded file must be an audio recording' });
+        return;
+      }
+
+      const results = (await gowa.sendAudio(req.deviceAccess!.gowaDeviceId, {
+        phone,
+        file: req.file.buffer,
+        filename: req.file.originalname || 'voice-note.ogg',
+        mimetype: req.file.mimetype || 'audio/ogg',
+      })) as Record<string, unknown>;
+
+      const gowaMessageId =
+        typeof results?.message_id === 'string' ? results.message_id : null;
+
+      recordOutgoingRead(req.authUser!.id, req.deviceAccess!.deviceDbId, phone);
+
+      await prisma.messageLog.create({
+        data: {
+          userId: req.authUser!.id,
+          deviceId: req.deviceAccess!.deviceDbId,
+          chatJid: phone,
+          gowaMessageId,
+          messageType: 'audio',
+        },
+      });
+
+      sseHub.broadcast(req.deviceAccess!.gowaDeviceId, 'chat_update', {
+        chatJid: phone,
+        messageId: gowaMessageId,
+      });
+
+      res.json({ results });
+    }
+  );
+
+  router.post(
+    '/:deviceId/messages/:messageId/edit',
+    requireSendAccess,
+    async (req: Request, res: Response): Promise<void> => {
+      const parsed = editMessageSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: 'phone and non-empty message are required' });
+        return;
+      }
+
+      const results = await gowa.editMessage(
+        req.deviceAccess!.gowaDeviceId,
+        String(req.params.messageId ?? ''),
+        parsed.data
+      );
+
+      sseHub.broadcast(req.deviceAccess!.gowaDeviceId, 'chat_update', {
+        chatJid: parsed.data.phone,
+        messageId: String(req.params.messageId ?? ''),
+      });
+
+      res.json({ results });
+    }
+  );
+
+  router.get(
+    '/:deviceId/groups/:groupJid/info',
+    requireReadAccess,
+    async (req: Request, res: Response): Promise<void> => {
+      const groupJid = decodeURIComponent(String(req.params.groupJid ?? '')).trim();
+      if (!groupJid || !groupJid.endsWith('@g.us')) {
+        res.status(400).json({ error: 'Valid group JID is required' });
+        return;
+      }
+
+      const [infoRes, names] = await Promise.all([
+        gowa.getGroupInfo(req.deviceAccess!.gowaDeviceId, groupJid),
+        getNameDirectory(req.deviceAccess!.gowaDeviceId),
+      ]);
+
+      const raw = (infoRes as { results?: Record<string, unknown> })?.results ?? infoRes ?? {};
+      const record = raw as Record<string, unknown>;
+      const rawParticipants = Array.isArray(record.Participants)
+        ? record.Participants
+        : Array.isArray(record.participants)
+          ? record.participants
+          : [];
+
+      const participants = rawParticipants.map((p: unknown) => {
+        const item = (p ?? {}) as Record<string, unknown>;
+        const jid = String(item.JID ?? item.jid ?? item.PhoneNumber ?? '').trim();
+        const phoneKey = jid.replace(/@.+$/, '');
+        const resolvedName =
+          names.get(jid) ||
+          names.get(phoneKey) ||
+          String(item.DisplayName ?? item.Name ?? item.name ?? '').trim() ||
+          phoneKey;
+        return {
+          jid,
+          name: resolvedName,
+          isAdmin: Boolean(item.IsAdmin ?? item.is_admin ?? false),
+          isSuperAdmin: Boolean(item.IsSuperAdmin ?? item.is_super_admin ?? false),
+        };
+      });
+
+      res.json({
+        group: {
+          jid: groupJid,
+          name: String(record.Name ?? record.name ?? ''),
+          topic: String(record.Topic ?? record.topic ?? ''),
+          participantCount: participants.length,
+          participants,
+        },
+      });
+    }
+  );
+
+  router.post(
     '/:deviceId/messages/:messageId/react',
     requireSendAccess,
     async (req: Request, res: Response): Promise<void> => {
@@ -1175,30 +1363,38 @@ function resolveMediaContentType(
   return 'application/octet-stream';
 }
 
-function sendMediaResponse(
+function sendCachedMediaResponse(
   req: Request,
   res: Response,
   options: {
-    buffer: Buffer;
-    contentType: string;
+    entry: CachedMediaEntry;
     finalFilename: string;
     isDownload: boolean;
   }
 ): void {
-  const { buffer, contentType, finalFilename, isDownload } = options;
+  const { entry, finalFilename, isDownload } = options;
   const asciiFallback = finalFilename.replace(/[^\x20-\x7e]/g, '_');
   const disposition = isDownload ? 'attachment' : 'inline';
-  const total = buffer.length;
+  const total = entry.size;
 
-  res.setHeader('Content-Type', contentType);
+  res.setHeader('Content-Type', entry.contentType);
   res.setHeader(
     'Content-Disposition',
     `${disposition}; filename="${asciiFallback}"; filename*=UTF-8''${encodeURIComponent(finalFilename)}`
   );
-  res.setHeader('Cache-Control', 'private, max-age=300');
+  res.setHeader('Cache-Control', 'private, max-age=86400, immutable');
   res.setHeader('Accept-Ranges', 'bytes');
+  res.setHeader('ETag', entry.etag);
 
   const rangeHeader = req.headers.range;
+  const ifNoneMatch = req.headers['if-none-match'];
+  if (!rangeHeader && typeof ifNoneMatch === 'string' && ifNoneMatch === entry.etag) {
+    res.status(304).end();
+    return;
+  }
+
+  let streamOptions: { start?: number; end?: number } | undefined;
+
   if (typeof rangeHeader === 'string' && rangeHeader.startsWith('bytes=') && total > 0) {
     const spec = rangeHeader.slice(6).split(',')[0]?.trim() ?? '';
     const dashIdx = spec.indexOf('-');
@@ -1232,16 +1428,26 @@ function sendMediaResponse(
       end = Math.min(end, total - 1);
     }
 
-    const chunk = buffer.subarray(start, end + 1);
     res.status(206);
     res.setHeader('Content-Range', `bytes ${start}-${end}/${total}`);
-    res.setHeader('Content-Length', String(chunk.length));
-    res.send(chunk);
-    return;
+    res.setHeader('Content-Length', String(end - start + 1));
+    streamOptions = { start, end };
+  } else {
+    res.setHeader('Content-Length', String(total));
   }
 
-  res.setHeader('Content-Length', String(total));
-  res.send(buffer);
+  const stream = fs.createReadStream(entry.filePath, streamOptions);
+  stream.on('error', () => {
+    if (!res.headersSent) {
+      res.status(500).json({ error: 'Failed to read cached media' });
+    } else {
+      res.end();
+    }
+  });
+  res.on('close', () => {
+    stream.destroy();
+  });
+  stream.pipe(res);
 }
 
 function sanitizeFilename(input: string): string {
@@ -1294,49 +1500,65 @@ function resolveDownloadFilename(
         return;
       }
 
-      const downloaded = await gowa.downloadMessageMedia(
-        req.deviceAccess!.gowaDeviceId,
-        messageId,
-        phone
-      );
-
-      const rawTarget =
-        downloaded.file_url ||
-        (downloaded.file_path ? `/${downloaded.file_path.replace(/^\/+/, '')}` : '');
-
-      if (!rawTarget) {
-        res.status(404).json({ error: 'Decrypted media URL not returned by GOWA' });
-        return;
-      }
-
-      const resolved = rawTarget.startsWith('/') ? `${gowa.baseUrl}${rawTarget}` : rawTarget;
-      if (!isAllowedMediaUrl(resolved, gowa.baseUrl)) {
-        res.status(400).json({ error: 'Media URL host is not allowed' });
-        return;
-      }
-
+      const gowaDeviceId = req.deviceAccess!.gowaDeviceId;
       const requestedFilename =
         typeof req.query.filename === 'string' && req.query.filename.trim()
           ? req.query.filename.trim()
-          : (downloaded.filename ?? '');
+          : '';
       const isDownload = req.query.download === '1' || req.query.download === 'true';
 
-      const media = await gowa.fetchMedia(resolved);
-      const resolvedContentType = resolveMediaContentType(
-        media.contentType,
-        requestedFilename,
-        resolved,
-        media.buffer
-      );
-      const finalFilename = resolveDownloadFilename(
-        requestedFilename,
-        resolved,
-        resolvedContentType
-      );
+      const cacheKey = `msg:${gowaDeviceId}:${messageId}`;
+      const entry = await mediaCache.getOrLoad(cacheKey, async () => {
+        const downloaded = await gowa.downloadMessageMedia(gowaDeviceId, messageId, phone);
 
-      sendMediaResponse(req, res, {
-        buffer: media.buffer,
-        contentType: resolvedContentType,
+        const rawTarget =
+          downloaded.file_url ||
+          (downloaded.file_path ? `/${downloaded.file_path.replace(/^\/+/, '')}` : '');
+
+        if (!rawTarget) {
+          throw new MediaNotFoundError('Decrypted media URL not returned by GOWA');
+        }
+
+        const resolved = rawTarget.startsWith('/') ? `${gowa.baseUrl}${rawTarget}` : rawTarget;
+        if (!isAllowedMediaUrl(resolved, gowa.baseUrl)) {
+          throw new MediaBadRequestError('Media URL host is not allowed');
+        }
+
+        const media = await gowa.fetchMedia(resolved);
+        const rawName = requestedFilename || downloaded.filename || '';
+        const resolvedContentType = resolveMediaContentType(
+          media.contentType,
+          rawName,
+          resolved,
+          media.buffer
+        );
+        const finalFilename = resolveDownloadFilename(rawName, resolved, resolvedContentType);
+
+        return {
+          buffer: media.buffer,
+          contentType: resolvedContentType,
+          filename: finalFilename,
+        };
+      }).catch((err: unknown) => {
+        if (err instanceof MediaNotFoundError) {
+          res.status(404).json({ error: err.message });
+          return null;
+        }
+        if (err instanceof MediaBadRequestError) {
+          res.status(400).json({ error: err.message });
+          return null;
+        }
+        throw err;
+      });
+
+      if (!entry) return;
+
+      const finalFilename = requestedFilename
+        ? resolveDownloadFilename(requestedFilename, '', entry.contentType)
+        : entry.filename;
+
+      sendCachedMediaResponse(req, res, {
+        entry,
         finalFilename,
         isDownload,
       });
@@ -1363,22 +1585,33 @@ function resolveDownloadFilename(
         typeof req.query.filename === 'string' ? req.query.filename.trim() : '';
       const isDownload = req.query.download === '1' || req.query.download === 'true';
 
-      const media = await gowa.fetchMedia(resolved);
-      const resolvedContentType = resolveMediaContentType(
-        media.contentType,
-        requestedFilename,
-        resolved,
-        media.buffer
-      );
-      const finalFilename = resolveDownloadFilename(
-        requestedFilename,
-        resolved,
-        resolvedContentType
-      );
+      const cacheKey = `url:${req.deviceAccess!.gowaDeviceId}:${resolved}`;
+      const entry = await mediaCache.getOrLoad(cacheKey, async () => {
+        const media = await gowa.fetchMedia(resolved);
+        const resolvedContentType = resolveMediaContentType(
+          media.contentType,
+          requestedFilename,
+          resolved,
+          media.buffer
+        );
+        const finalFilename = resolveDownloadFilename(
+          requestedFilename,
+          resolved,
+          resolvedContentType
+        );
+        return {
+          buffer: media.buffer,
+          contentType: resolvedContentType,
+          filename: finalFilename,
+        };
+      });
 
-      sendMediaResponse(req, res, {
-        buffer: media.buffer,
-        contentType: resolvedContentType,
+      const finalFilename = requestedFilename
+        ? resolveDownloadFilename(requestedFilename, resolved, entry.contentType)
+        : entry.filename;
+
+      sendCachedMediaResponse(req, res, {
+        entry,
         finalFilename,
         isDownload,
       });

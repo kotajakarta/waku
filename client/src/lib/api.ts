@@ -403,6 +403,69 @@ export const api = {
     );
   },
 
+  async sendVideo(
+    deviceId: string,
+    phone: string,
+    file: File,
+    caption?: string,
+    onProgress?: (percent: number) => void
+  ): Promise<{ results: unknown }> {
+    const form = new FormData();
+    form.append('phone', phone);
+    if (caption) form.append('caption', caption);
+    form.append('video', file);
+    return uploadFormDataWithProgress(
+      `/api/wa/${encodeURIComponent(deviceId)}/send/video`,
+      form,
+      onProgress
+    );
+  },
+
+  async sendAudio(
+    deviceId: string,
+    phone: string,
+    file: File | Blob,
+    filename = 'voice-note.ogg',
+    onProgress?: (percent: number) => void
+  ): Promise<{ results: unknown }> {
+    const form = new FormData();
+    form.append('phone', phone);
+    const audioFile =
+      file instanceof File
+        ? file
+        : new File([file], filename, { type: file.type || 'audio/ogg' });
+    form.append('audio', audioFile);
+    return uploadFormDataWithProgress(
+      `/api/wa/${encodeURIComponent(deviceId)}/send/audio`,
+      form,
+      onProgress
+    );
+  },
+
+  async editMessage(
+    deviceId: string,
+    messageId: string,
+    phone: string,
+    message: string
+  ): Promise<{ results: unknown }> {
+    return apiFetch(
+      `/api/wa/${encodeURIComponent(deviceId)}/messages/${encodeURIComponent(messageId)}/edit`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ phone, message }),
+      }
+    );
+  },
+
+  async getGroupInfo(
+    deviceId: string,
+    groupJid: string
+  ): Promise<{ group: import('../types/wa').GroupInfoRecord }> {
+    return apiFetch(
+      `/api/wa/${encodeURIComponent(deviceId)}/groups/${encodeURIComponent(groupJid)}/info`
+    );
+  },
+
   async reactMessage(
     deviceId: string,
     messageId: string,

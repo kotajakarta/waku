@@ -1,6 +1,12 @@
 import { useEffect, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
-import { X, User, Lock, Loader2, CheckCircle2, Settings, Camera, Smartphone } from 'lucide-react';
+import { X, User, Lock, Loader2, CheckCircle2, Settings, Camera, Smartphone, HardDrive, Trash2 } from 'lucide-react';
 import { api, normalizePhoneNumber, setStoredToken } from '../lib/api';
+import {
+  clearAllMediaCache,
+  formatMediaBytes,
+  getMediaCacheStats,
+  type MediaCacheStats,
+} from '../lib/mediaCache';
 import type { UserDevice, UserProfile } from '../types/wa';
 import { Avatar, invalidateAvatarCache } from './Avatar';
 
@@ -34,6 +40,28 @@ export function ProfileModal({ user, activeDevice, onClose, onUpdated }: Profile
 
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
+  const [mediaStats, setMediaStats] = useState<MediaCacheStats | null>(null);
+  const [clearingMedia, setClearingMedia] = useState(false);
+
+  useEffect(() => {
+    void getMediaCacheStats().then(setMediaStats);
+  }, []);
+
+  async function handleClearMediaCache(): Promise<void> {
+    setError('');
+    setNotice('');
+    setClearingMedia(true);
+    try {
+      await clearAllMediaCache();
+      const updated = await getMediaCacheStats();
+      setMediaStats(updated);
+      setNotice('Cache media lokal berhasil dibersihkan.');
+    } catch {
+      setError('Gagal membersihkan cache media lokal.');
+    } finally {
+      setClearingMedia(false);
+    }
+  }
 
   useEffect(() => {
     return () => {
@@ -289,6 +317,35 @@ export function ProfileModal({ user, activeDevice, onClose, onUpdated }: Profile
                   {savingProfile && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
                   Simpan Perubahan
                 </button>
+              </div>
+
+              <div className="pt-3 border-t border-[var(--border-default)]">
+                <div className="flex items-center justify-between gap-3 rounded-md bg-[var(--bg-subtle)] border border-[var(--border-default)] px-3 py-2.5">
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5 text-xs font-medium text-[var(--text-primary)]">
+                      <HardDrive className="h-3.5 w-3.5 text-[var(--primary)] shrink-0" />
+                      <span>Cache Media Lokal</span>
+                    </div>
+                    <p className="text-[11px] text-[var(--text-muted)] mt-0.5">
+                      {mediaStats
+                        ? `${mediaStats.count} file · ${formatMediaBytes(mediaStats.totalBytes)} / ${formatMediaBytes(mediaStats.maxBytes)}`
+                        : 'Menghitung ukuran cache...'}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={clearingMedia || !mediaStats || mediaStats.count === 0}
+                    onClick={() => void handleClearMediaCache()}
+                    className="px-2.5 py-1.5 rounded-md border border-[var(--border-default)] text-xs font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-rose-600 inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed shrink-0"
+                  >
+                    {clearingMedia ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Trash2 className="h-3.5 w-3.5" />
+                    )}
+                    <span>Bersihkan</span>
+                  </button>
+                </div>
               </div>
             </form>
           ) : tab === 'whatsapp' && activeDevice ? (

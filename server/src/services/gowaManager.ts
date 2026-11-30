@@ -110,6 +110,22 @@ export function createDynamicGowaClient(
       return (await resolveClient()).sendFile(deviceId, payload);
     },
 
+    async sendVideo(deviceId, payload): Promise<unknown> {
+      return (await resolveClient()).sendVideo(deviceId, payload);
+    },
+
+    async sendAudio(deviceId, payload): Promise<unknown> {
+      return (await resolveClient()).sendAudio(deviceId, payload);
+    },
+
+    async editMessage(deviceId, messageId, payload): Promise<unknown> {
+      return (await resolveClient()).editMessage(deviceId, messageId, payload);
+    },
+
+    async getGroupInfo(deviceId, groupId): Promise<unknown> {
+      return (await resolveClient()).getGroupInfo(deviceId, groupId);
+    },
+
     async reactMessage(deviceId, messageId, payload): Promise<unknown> {
       return (await resolveClient()).reactMessage(deviceId, messageId, payload);
     },

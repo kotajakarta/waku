@@ -20,8 +20,9 @@ import {
   Loader2,
   CheckCircle2,
 } from 'lucide-react';
-import type { ChatItem, ContactLabelItem, UserDevice } from '../types/wa';
+import type { ChatItem, ContactLabelItem, TypingPresenceState, UserDevice } from '../types/wa';
 import { api, formatChatTime, formatJidLabel, normalizePhoneNumber } from '../lib/api';
+import { searchCachedMessages, type GlobalMessageMatch } from '../lib/chatCache';
 import { Avatar } from './Avatar';
 
 type BuiltinFilterTab = 'all' | 'unread' | 'direct' | 'groups' | 'newsletters' | 'archived';
@@ -70,11 +71,13 @@ interface ChatContextMenuState {
 }
 
 interface ChatSidebarProps {
+  currentUserId: string;
   activeDevice: UserDevice | null;
   chats: ChatItem[];
   loading: boolean;
   selectedChatJid: string | null;
   onSelectChat: (chat: ChatItem) => void;
+  onJumpToMessage?: (chat: ChatItem, messageId: string) => void;
   onPrefetchChat?: (chatJid: string) => void;
   onCloseChat: () => void;
   onUpdateChatPref: (
@@ -86,15 +89,18 @@ interface ChatSidebarProps {
   onRefresh: () => void;
   labelsRefreshKey?: number;
   onOpenLabels?: () => void;
+  typingChats?: Record<string, TypingPresenceState>;
   prefetchProgress?: { done: number; total: number; ready: boolean } | null;
 }
 
 export function ChatSidebar({
+  currentUserId,
   activeDevice,
   chats,
   loading,
   selectedChatJid,
   onSelectChat,
+  onJumpToMessage,
   onPrefetchChat,
   onCloseChat,
   onUpdateChatPref,
@@ -103,6 +109,7 @@ export function ChatSidebar({
   onRefresh,
   labelsRefreshKey = 0,
   onOpenLabels,
+  typingChats,
   prefetchProgress = null,
 }: ChatSidebarProps) {
   const [filterTab, setFilterTab] = useState<FilterTab>('all');
@@ -112,6 +119,82 @@ export function ChatSidebar({
   const [draggedTab, setDraggedTab] = useState<FilterTab | null>(null);
   const [dragOverTab, setDragOverTab] = useState<FilterTab | null>(null);
   const [crmLabels, setCrmLabels] = useState<ContactLabelItem[]>([]);
+  const [draftsByJid, setDraftsByJid] = useState<Record<string, string>>({});
+  const [globalMatches, setGlobalMatches] = useState<GlobalMessageMatch[]>([]);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Ctrl+K / Cmd+K focuses global chat & message search
+  useEffect(() => {
+    const onKeyDown = (e: globalThis.KeyboardEvent): void => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        searchInputRef.current?.focus();
+        searchInputRef.current?.select();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+
+  useEffect(() => {
+    const devId = activeDevice?.gowaDeviceId;
+    const q = searchQuery.trim();
+    if (!devId || q.length < 2) {
+      setGlobalMatches([]);
+      return;
+    }
+    let active = true;
+    const timer = window.setTimeout(() => {
+      void searchCachedMessages(currentUserId, devId, q, 20).then((res) => {
+        if (active) setGlobalMatches(res);
+      });
+    }, 180);
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
+  }, [currentUserId, activeDevice?.gowaDeviceId, searchQuery]);
+
+  useEffect(() => {
+    const devId = activeDevice?.gowaDeviceId;
+    if (!devId) {
+      setDraftsByJid({});
+      return;
+    }
+    const prefix = `waku_draft:${devId}:`;
+    const initial: Record<string, string> = {};
+    try {
+      for (let i = 0; i < window.localStorage.length; i += 1) {
+        const key = window.localStorage.key(i);
+        if (key && key.startsWith(prefix)) {
+          const val = window.localStorage.getItem(key);
+          if (val && val.trim()) {
+            initial[key.slice(prefix.length)] = val.trim();
+          }
+        }
+      }
+    } catch {
+      // ignore storage errors
+    }
+    setDraftsByJid(initial);
+
+    const onDraftChanged = (ev: Event): void => {
+      const detail = (ev as CustomEvent<{ deviceId: string; chatJid: string; value: string }>).detail;
+      if (!detail || detail.deviceId !== devId) return;
+      setDraftsByJid((prev) => {
+        const trimmed = detail.value.trim();
+        if (!trimmed) {
+          if (!(detail.chatJid in prev)) return prev;
+          const next = { ...prev };
+          delete next[detail.chatJid];
+          return next;
+        }
+        return { ...prev, [detail.chatJid]: trimmed };
+      });
+    };
+    window.addEventListener('waku:draft-changed', onDraftChanged);
+    return () => window.removeEventListener('waku:draft-changed', onDraftChanged);
+  }, [activeDevice?.gowaDeviceId]);
   const [labelMembers, setLabelMembers] = useState<Map<string, Set<string>>>(() => new Map());
   const [showAddLabelMenu, setShowAddLabelMenu] = useState(false);
   const [showMoreFilters, setShowMoreFilters] = useState(false);
@@ -413,10 +496,11 @@ export function ChatSidebar({
         <div className="relative flex items-center">
           <Search className="h-3.5 w-3.5 absolute left-2.5 text-[var(--text-muted)]" />
           <input
+            ref={searchInputRef}
             type="text"
             value={searchQuery}
             onChange={(e) => onSearchChange(e.target.value)}
-            placeholder="Cari kontak, grup, atau nomor..."
+            placeholder="Cari kontak, grup, atau pesan... (Ctrl+K)"
             className="w-full rounded-md bg-[var(--bg-subtle)] border border-[var(--border-default)] pl-8 pr-7 py-1 text-xs outline-none focus:bg-[var(--bg-input)] focus:border-[var(--primary)] focus:ring-2 focus:ring-[var(--primary)]/15 transition placeholder:text-[var(--text-muted)]"
           />
           {searchQuery && (
@@ -789,15 +873,30 @@ export function ChatSidebar({
                   </div>
 
                   <div className="flex items-center justify-between gap-2 mt-0.5">
-                    <span
-                      className={`text-xs truncate flex items-center gap-1 ${
-                        isUnread ? 'text-[var(--text-secondary)] font-medium' : 'text-[var(--text-muted)]'
-                      }`}
-                    >
-                      {isGroup && <Users className="h-3 w-3 shrink-0 text-[var(--primary)]" />}
-                      {isNewsletter && <Radio className="h-3 w-3 shrink-0 text-[var(--accent)]" />}
-                      {chat.last_message || chat.jid.replace(/@.+$/, '')}
-                    </span>
+                    {typingChats?.[chat.jid] ? (
+                      <span className="text-xs truncate font-medium text-[#10b981] italic">
+                        {typingChats[chat.jid] === 'recording'
+                          ? 'merekam audio...'
+                          : 'sedang mengetik...'}
+                      </span>
+                    ) : draftsByJid[chat.jid] && !isSelected ? (
+                      <span className="text-xs truncate">
+                        <span className="font-semibold text-emerald-600 dark:text-emerald-400">
+                          Draft:{' '}
+                        </span>
+                        <span className="text-[var(--text-muted)]">{draftsByJid[chat.jid]}</span>
+                      </span>
+                    ) : (
+                      <span
+                        className={`text-xs truncate flex items-center gap-1 ${
+                          isUnread ? 'text-[var(--text-secondary)] font-medium' : 'text-[var(--text-muted)]'
+                        }`}
+                      >
+                        {isGroup && <Users className="h-3 w-3 shrink-0 text-[var(--primary)]" />}
+                        {isNewsletter && <Radio className="h-3 w-3 shrink-0 text-[var(--accent)]" />}
+                        {chat.last_message || chat.jid.replace(/@.+$/, '')}
+                      </span>
+                    )}
 
                     <div className="flex items-center gap-1.5 shrink-0">
                       {chat.is_pinned && (
@@ -820,6 +919,50 @@ export function ChatSidebar({
               </button>
             );
           })
+        )}
+
+        {/* Global Message Search Results */}
+        {searchQuery.trim().length >= 2 && globalMatches.length > 0 && (
+          <div className="border-t border-[var(--border-default)] mt-1">
+            <div className="px-3.5 py-2 text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)] bg-[var(--bg-subtle)]/70">
+              Pesan yang cocok ({globalMatches.length})
+            </div>
+            {globalMatches.map((match) => {
+              const targetChat = chats.find((c) => c.jid === match.chatJid);
+              const title = targetChat
+                ? formatJidLabel(targetChat.jid, targetChat.name)
+                : match.chatJid.replace(/@.+$/, '');
+              return (
+                <button
+                  key={`${match.chatJid}:${match.messageId}`}
+                  type="button"
+                  onClick={() => {
+                    if (targetChat) {
+                      if (onJumpToMessage) {
+                        onJumpToMessage(targetChat, match.messageId);
+                      } else {
+                        onSelectChat(targetChat);
+                      }
+                    }
+                  }}
+                  className="w-full px-3.5 py-2.5 text-left border-b border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] transition cursor-pointer"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-medium text-[var(--text-primary)] truncate">
+                      {title}
+                    </span>
+                    <span className="text-[10.5px] text-[var(--text-muted)] tabular-nums shrink-0">
+                      {formatChatTime(match.timestamp)}
+                    </span>
+                  </div>
+                  <div className="text-xs text-[var(--text-secondary)] truncate mt-0.5">
+                    <span className="text-[var(--text-muted)]">{match.senderName}: </span>
+                    {match.content}
+                  </div>
+                </button>
+              );
+            })}
+          </div>
         )}
       </div>
 

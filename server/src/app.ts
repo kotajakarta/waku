@@ -12,6 +12,7 @@ import { createCrmRouter } from './routes/crm.js';
 import { createAiRouter } from './routes/ai.js';
 import { createWebhookRouter } from './routes/webhook.js';
 import { GowaApiError, type GowaClient } from './services/gowaClient.js';
+import { createDefaultMediaCache, type MediaDiskCache } from './services/mediaCache.js';
 import { SseHub } from './services/sseHub.js';
 
 export interface AppDependencies {
@@ -23,12 +24,14 @@ export interface AppDependencies {
   corsOrigin?: string;
   webhookSecret?: string;
   sseHub?: SseHub;
+  mediaCache?: MediaDiskCache;
   staticDir?: string;
 }
 
 export function createApp(deps: AppDependencies): Express {
   const app = express();
   const sseHub = deps.sseHub ?? new SseHub();
+  const mediaCache = deps.mediaCache ?? createDefaultMediaCache();
 
   app.use(
     helmet({
@@ -68,7 +71,7 @@ export function createApp(deps: AppDependencies): Express {
       onGowaServerChanged: deps.onGowaServerChanged,
     })
   );
-  app.use('/api/wa', createWaRouter(deps.prisma, deps.gowa, sseHub, deps.jwtSecret));
+  app.use('/api/wa', createWaRouter(deps.prisma, deps.gowa, sseHub, deps.jwtSecret, mediaCache));
   app.use('/api/wa', createCrmRouter(deps.prisma, deps.gowa, sseHub, deps.jwtSecret));
   app.use('/api/ai', createAiRouter(deps.prisma, deps.jwtSecret, deps.encryptionKey));
   app.use('/api/webhook', createWebhookRouter(sseHub, deps.webhookSecret));

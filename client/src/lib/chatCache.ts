@@ -218,6 +218,63 @@ export async function saveCachedMessages(
   });
 }
 
+export interface GlobalMessageMatch {
+  chatJid: string;
+  messageId: string;
+  content: string;
+  timestamp: string;
+  senderName: string;
+}
+
+export async function searchCachedMessages(
+  userId: string,
+  deviceId: string,
+  query: string,
+  limit = 25
+): Promise<GlobalMessageMatch[]> {
+  const q = query.trim().toLowerCase();
+  if (q.length < 2) return [];
+
+  const db = await openCacheDb();
+  if (!db) return [];
+
+  const scope = `${userId}:${deviceId}`;
+  return new Promise<GlobalMessageMatch[]>((resolve) => {
+    try {
+      const tx = db.transaction(STORE_MESSAGES, 'readonly');
+      const index = tx.objectStore(STORE_MESSAGES).index('by_scope');
+      const req = index.getAll(IDBKeyRange.only(scope));
+      req.onsuccess = () => {
+        const rows = (req.result as StoredMessagesRecord[] | undefined) ?? [];
+        const matches: GlobalMessageMatch[] = [];
+        for (const row of rows) {
+          for (const msg of row.messages ?? []) {
+            const hay = `${msg.content || ''} ${msg.filename || ''}`.toLowerCase();
+            if (hay.includes(q)) {
+              matches.push({
+                chatJid: row.chatJid,
+                messageId: msg.id,
+                content: msg.content || msg.filename || '[Media]',
+                timestamp: msg.timestamp,
+                senderName: msg.is_from_me
+                  ? 'Anda'
+                  : msg.sender_display_name || msg.sender_jid.replace(/@.+$/, ''),
+              });
+            }
+          }
+        }
+        matches.sort(
+          (a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime()
+        );
+        resolve(matches.slice(0, limit));
+      };
+      req.onerror = () => resolve([]);
+    } catch {
+      resolve([]);
+    }
+  });
+}
+
 export async function clearAllChatCache(): Promise<void> {
   const db = await openCacheDb();
   if (!db) return;

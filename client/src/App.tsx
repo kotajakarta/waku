@@ -35,6 +35,7 @@ import {
   saveCachedChats,
   saveCachedMessages,
 } from './lib/chatCache';
+import { clearAllMediaCache } from './lib/mediaCache';
 import {
   isNotificationSoundEnabled,
   playNotificationSound,
@@ -47,6 +48,7 @@ import type {
   DeviceStatus,
   MessageItem,
   SenderAgentMap,
+  TypingPresenceState,
   UserDevice,
   UserProfile,
 } from './types/wa';
@@ -131,6 +133,14 @@ export function App() {
   const fetchChatsAndStatusRef = useRef<(silent?: boolean) => Promise<void>>(async () => undefined);
   const fetchMessagesRef = useRef<(silent?: boolean) => Promise<void>>(async () => undefined);
   chatsRef.current = chats;
+  const [connectionState, setConnectionState] = useState<'connected' | 'reconnecting' | 'offline'>(
+    () => (typeof navigator !== 'undefined' && !navigator.onLine ? 'offline' : 'connected')
+  );
+  const [typingChats, setTypingChats] = useState<Record<string, TypingPresenceState>>({});
+  const [receiptMap, setReceiptMap] = useState<Record<string, 'sent' | 'delivered' | 'read'>>({});
+  const [pendingJumpMessageId, setPendingJumpMessageId] = useState<string | null>(null);
+  const typingTimersRef = useRef<Map<string, number>>(new Map());
+
   selectedChatJidRef.current = selectedChat?.jid ?? null;
   activeDeviceIdRef.current = activeDevice?.gowaDeviceId ?? null;
   userIdRef.current = user?.id ?? null;
@@ -743,6 +753,43 @@ export function App() {
     void fetchMessages(false);
   }, [activeDevice?.gowaDeviceId, selectedChat?.jid, fetchMessages]);
 
+  // Monitor browser online/offline state
+  useEffect(() => {
+    const onOnline = () => setConnectionState((prev) => (prev === 'offline' ? 'reconnecting' : prev));
+    const onOffline = () => setConnectionState('offline');
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
+    return () => {
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
+    };
+  }, []);
+
+  // Alt+ArrowUp / Alt+ArrowDown to switch between active chats like WhatsApp Desktop
+  useEffect(() => {
+    const onSwitchChat = (e: globalThis.KeyboardEvent): void => {
+      if (!e.altKey || (e.key !== 'ArrowUp' && e.key !== 'ArrowDown')) return;
+      const visibleChats = chats.filter((c) => !c.archived && c.jid !== 'status@broadcast');
+      if (visibleChats.length === 0) return;
+      e.preventDefault();
+      const idx = visibleChats.findIndex((c) => c.jid === selectedChat?.jid);
+      const nextIdx =
+        e.key === 'ArrowDown'
+          ? idx < 0
+            ? 0
+            : (idx + 1) % visibleChats.length
+          : idx <= 0
+            ? visibleChats.length - 1
+            : idx - 1;
+      const target = visibleChats[nextIdx];
+      if (target) {
+        setSelectedChat(target);
+      }
+    };
+    window.addEventListener('keydown', onSwitchChat);
+    return () => window.removeEventListener('keydown', onSwitchChat);
+  }, [chats, selectedChat?.jid]);
+
   // SSE real-time subscription + smart polling fallback (persistent across chat switches)
   useEffect(() => {
     if (!activeDevice || !user) return;
@@ -752,8 +799,93 @@ export function App() {
       `/api/wa/${encodeURIComponent(activeDevice.gowaDeviceId)}/events${qs}`
     );
 
+    es.onopen = () => {
+      setConnectionState('connected');
+    };
+
+    es.onerror = () => {
+      setConnectionState(navigator.onLine ? 'reconnecting' : 'offline');
+    };
+
     let sseDebounceTimer: number | null = null;
-    es.addEventListener('chat_update', () => {
+    es.addEventListener('chat_update', (ev) => {
+      setConnectionState('connected');
+      // Parse presence (typing/recording) & receipt (delivered/read) events immediately
+      try {
+        const parsed = JSON.parse((ev as MessageEvent<string>).data) as {
+          event?: string;
+          payload?: Record<string, unknown>;
+        };
+        const eventName = String(parsed.event ?? '').toLowerCase();
+        const payload = (parsed.payload ?? {}) as Record<string, unknown>;
+
+        if (eventName.includes('presence') || eventName.includes('typing')) {
+          const jid = String(payload.chat_id ?? payload.chat_jid ?? payload.from ?? payload.jid ?? '');
+          const stateRaw = String(payload.state ?? payload.media ?? payload.action ?? '').toLowerCase();
+          if (jid) {
+            const existing = typingTimersRef.current.get(jid);
+            if (existing) window.clearTimeout(existing);
+            if (stateRaw === 'paused' || stateRaw === 'stop' || stateRaw === 'unavailable') {
+              typingTimersRef.current.delete(jid);
+              setTypingChats((prev) => {
+                if (!(jid in prev)) return prev;
+                const next = { ...prev };
+                delete next[jid];
+                return next;
+              });
+            } else if (stateRaw === 'composing' || stateRaw === 'recording' || stateRaw === 'start') {
+              const mode: TypingPresenceState = stateRaw === 'recording' ? 'recording' : 'typing';
+              setTypingChats((prev) => ({ ...prev, [jid]: mode }));
+              const timer = window.setTimeout(() => {
+                typingTimersRef.current.delete(jid);
+                setTypingChats((prev) => {
+                  if (!(jid in prev)) return prev;
+                  const next = { ...prev };
+                  delete next[jid];
+                  return next;
+                });
+              }, 8000);
+              typingTimersRef.current.set(jid, timer);
+            }
+          }
+          return;
+        }
+
+        if (eventName.includes('ack') || eventName.includes('receipt')) {
+          const receiptRaw = String(
+            payload.receipt_type ?? payload.type ?? payload.status ?? payload.ack ?? ''
+          ).toLowerCase();
+          const mapped: 'sent' | 'delivered' | 'read' | null =
+            receiptRaw === 'read' || receiptRaw === 'played' || receiptRaw === '3' || receiptRaw === '4'
+              ? 'read'
+              : receiptRaw === 'delivered' || receiptRaw === 'delivery' || receiptRaw === '2'
+                ? 'delivered'
+                : receiptRaw === 'sent' || receiptRaw === '1'
+                  ? 'sent'
+                  : null;
+          const ids: string[] = [];
+          if (Array.isArray(payload.ids)) {
+            for (const item of payload.ids) {
+              if (typeof item === 'string') ids.push(item);
+            }
+          }
+          if (typeof payload.message_id === 'string') ids.push(payload.message_id);
+          if (typeof payload.id === 'string') ids.push(payload.id);
+
+          if (mapped && ids.length > 0) {
+            setReceiptMap((prev) => {
+              const next = { ...prev };
+              for (const id of ids) {
+                if (next[id] !== 'read') next[id] = mapped;
+              }
+              return next;
+            });
+          }
+        }
+      } catch {
+        // Non-JSON payload; proceed with refresh
+      }
+
       if (sseDebounceTimer !== null) return;
       sseDebounceTimer = window.setTimeout(() => {
         sseDebounceTimer = null;
@@ -779,6 +911,10 @@ export function App() {
 
     return () => {
       if (sseDebounceTimer !== null) window.clearTimeout(sseDebounceTimer);
+      for (const timer of typingTimersRef.current.values()) {
+        window.clearTimeout(timer);
+      }
+      typingTimersRef.current.clear();
       es.close();
       window.clearInterval(interval);
     };
@@ -896,6 +1032,7 @@ export function App() {
     startupPrefetchDoneForRef.current = null;
     setPrefetchProgress(null);
     void clearAllChatCache();
+    void clearAllMediaCache();
     setStoredToken(null);
     setUser(null);
     setActiveDevice(null);
@@ -1272,12 +1409,18 @@ export function App() {
         <div className="flex-1 flex min-w-0 h-full">
           <div className={`${liveSelectedChat ? 'hidden md:flex' : 'flex'} w-full md:w-auto h-full`}>
             <ChatSidebar
+              currentUserId={user.id}
               activeDevice={activeDevice}
               chats={chats}
               loading={chatsLoading}
               selectedChatJid={liveSelectedChat?.jid ?? null}
               onSelectChat={(chat) => {
                 setSelectedChat(chat);
+                void handleUpdateChatPref(chat.jid, { markRead: true, markedUnread: false });
+              }}
+              onJumpToMessage={(chat, messageId) => {
+                setSelectedChat(chat);
+                setPendingJumpMessageId(messageId);
                 void handleUpdateChatPref(chat.jid, { markRead: true, markedUnread: false });
               }}
               onPrefetchChat={(jid) => void prefetchChatMessages(jid)}
@@ -1291,12 +1434,31 @@ export function App() {
               }}
               labelsRefreshKey={labelsRefreshKey}
               onOpenLabels={() => setShowCrmModal(true)}
+              typingChats={typingChats}
               prefetchProgress={prefetchProgress}
             />
           </div>
 
-          <div className={`${liveSelectedChat ? 'flex' : 'hidden md:flex'} flex-1 min-w-0 h-full`}>
+          <div className={`${liveSelectedChat ? 'flex' : 'hidden md:flex'} flex-1 min-w-0 h-full flex-col`}>
+            {connectionState !== 'connected' && (
+              <div
+                className={`px-3.5 py-1.5 text-xs font-medium flex items-center justify-center gap-2 border-b ${
+                  connectionState === 'offline'
+                    ? 'bg-rose-500/15 text-rose-700 dark:text-rose-300 border-rose-500/25'
+                    : 'bg-amber-500/15 text-amber-800 dark:text-amber-300 border-amber-500/25'
+                }`}
+              >
+                <Loader2 className="h-3.5 w-3.5 animate-spin shrink-0" />
+                <span>
+                  {connectionState === 'offline'
+                    ? 'Koneksi internet terputus — menunggu jaringan kembali...'
+                    : 'Menghubungkan ulang ke server realtime...'}
+                </span>
+              </div>
+            )}
+            <div className="flex-1 flex min-w-0 min-h-0">
             <ChatWindow
+              currentUserId={user.id}
               activeDevice={activeDevice}
               chats={chats}
               chat={liveSelectedChat}
@@ -1310,6 +1472,10 @@ export function App() {
               onToggleInspector={() => setShowInspector((v) => !v)}
               onSaveContact={handleSaveContact}
               onOpenTemplates={() => setShowTemplatesModal(true)}
+              typingState={liveSelectedChat ? typingChats[liveSelectedChat.jid] : undefined}
+              receiptMap={receiptMap}
+              jumpToMessageId={pendingJumpMessageId}
+              onConsumeJumpToMessage={() => setPendingJumpMessageId(null)}
               externalDraft={externalDraft}
               onConsumeExternalDraft={() => setExternalDraft('')}
               onRefreshMessages={() => void fetchMessages(false)}
@@ -1343,6 +1509,7 @@ export function App() {
                 onUpdateChatPref={(jid, payload) => void handleUpdateChatPref(jid, payload)}
               />
             )}
+            </div>
           </div>
         </div>
       </div>
