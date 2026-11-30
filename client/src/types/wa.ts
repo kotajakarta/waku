@@ -112,6 +112,16 @@ export interface MessageItem {
   edited?: boolean;
 }
 
+export interface GlobalSearchHit {
+  chatJid: string;
+  chatName: string;
+  messageId: string;
+  content: string;
+  timestamp: string;
+  senderName: string;
+  isFromMe: boolean;
+}
+
 export interface ContactItem {
   jid: string;
   name: string;

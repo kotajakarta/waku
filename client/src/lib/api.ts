@@ -11,6 +11,7 @@ import type {
   CrmContactRecord,
   DeviceRecord,
   DeviceStatus,
+  GlobalSearchHit,
   GowaServerRecord,
   MessageItem,
   PinnedMessageRecord,
@@ -32,6 +33,17 @@ export function setStoredToken(token: string | null): void {
   }
 }
 
+/** Error thrown by API calls; status 0 means the request never reached the server. */
+export class ApiError extends Error {
+  readonly status: number;
+
+  constructor(message: string, status: number) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = status;
+  }
+}
+
 async function apiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
   const token = getStoredToken();
   const headers = new Headers(init.headers);
@@ -42,16 +54,21 @@ async function apiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
     headers.set('Content-Type', 'application/json');
   }
 
-  const res = await fetch(path, {
-    ...init,
-    headers,
-    credentials: 'include',
-  });
+  let res: Response;
+  try {
+    res = await fetch(path, {
+      ...init,
+      headers,
+      credentials: 'include',
+    });
+  } catch {
+    throw new ApiError('Tidak dapat terhubung ke server', 0);
+  }
 
   const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
   if (!res.ok) {
     const message = typeof data.error === 'string' ? data.error : `Request failed (${res.status})`;
-    throw new Error(message);
+    throw new ApiError(message, res.status);
   }
   return data as T;
 }
@@ -355,6 +372,14 @@ export const api = {
       `/api/wa/${encodeURIComponent(deviceId)}/chats/${encodeURIComponent(chatJid)}/messages?${qs.toString()}`,
       { signal: options.signal }
     );
+  },
+
+  async searchMessages(deviceId: string, q: string): Promise<GlobalSearchHit[]> {
+    const qs = new URLSearchParams({ q });
+    const data = await apiFetch<{ results?: GlobalSearchHit[] }>(
+      `/api/wa/${encodeURIComponent(deviceId)}/search/messages?${qs.toString()}`
+    );
+    return Array.isArray(data.results) ? data.results : [];
   },
 
   async sendMessage(
