@@ -17,6 +17,8 @@ import {
   type MediaDiskCache,
 } from '../services/mediaCache.js';
 import type { SseHub } from '../services/sseHub.js';
+import { createRateLimiter } from '../middleware/rateLimit.js';
+import { searchMessagesAcrossChats } from '../services/messageSearch.js';
 
 class MediaNotFoundError extends Error {}
 class MediaBadRequestError extends Error {}
@@ -40,6 +42,15 @@ const reactSchema = z.object({
 const phoneOnlySchema = z.object({
   phone: z.string().trim().min(3),
 });
+
+const globalSearchQuerySchema = z.object({
+  q: z.string().trim().min(2).max(100),
+});
+
+const GLOBAL_SEARCH_CHAT_LIMIT = 40;
+const GLOBAL_SEARCH_CONCURRENCY = 6;
+const GLOBAL_SEARCH_PER_CHAT = 5;
+const GLOBAL_SEARCH_MAX_RESULTS = 50;
 
 const editMessageSchema = z.object({
   phone: z.string().trim().min(3),
@@ -609,6 +620,67 @@ export function createWaRouter(
       });
 
       res.json({ deleted: true });
+    }
+  );
+
+  const globalSearchLimiter = createRateLimiter({
+    windowMs: 60_000,
+    max: 30,
+    keyFn: (req) => req.authUser?.id ?? req.ip ?? 'anonymous',
+  });
+
+  router.get(
+    '/:deviceId/search/messages',
+    globalSearchLimiter,
+    requireReadAccess,
+    async (req: Request, res: Response): Promise<void> => {
+      const parsed = globalSearchQuerySchema.safeParse({ q: req.query.q });
+      if (!parsed.success) {
+        res.status(400).json({ error: 'Search query must be 2-100 characters' });
+        return;
+      }
+      const deviceId = req.deviceAccess!.gowaDeviceId;
+      const query = parsed.data.q;
+
+      const [rawChats, nameDirectory, savedContacts] = await Promise.all([
+        gowa.getChats(deviceId, { limit: GLOBAL_SEARCH_CHAT_LIMIT, offset: 0 }),
+        getNameDirectory(deviceId),
+        prisma.savedContact.findMany({
+          where: { deviceId: req.deviceAccess!.deviceDbId },
+        }),
+      ]);
+      const savedMap = new Map(savedContacts.map((c) => [c.jid, c.name]));
+
+      const chatRows = ((rawChats as { data?: Array<Record<string, unknown>> }).data ?? [])
+        .map((chat) => {
+          const jid = typeof chat.jid === 'string' ? chat.jid : '';
+          const rawName = typeof chat.name === 'string' ? normalizeDisplayName(chat.name) : '';
+          return { jid, name: savedMap.get(jid) || nameDirectory.get(jid) || rawName };
+        })
+        .filter((chat) => chat.jid && chat.jid !== 'status@broadcast')
+        .slice(0, GLOBAL_SEARCH_CHAT_LIMIT);
+
+      const hits = await searchMessagesAcrossChats({
+        chats: chatRows,
+        query,
+        fetchMessages: async (jid) => {
+          const raw = (await gowa.getChatMessages(deviceId, jid, {
+            limit: 20,
+            offset: 0,
+            search: query,
+          })) as { data?: Array<Record<string, unknown>> };
+          return (raw.data ?? []).map((msg) => {
+            const senderJid = typeof msg.sender_jid === 'string' ? msg.sender_jid : '';
+            const contactName = nameDirectory.get(senderJid);
+            return contactName ? { ...msg, sender_display_name: contactName } : msg;
+          });
+        },
+        concurrency: GLOBAL_SEARCH_CONCURRENCY,
+        perChat: GLOBAL_SEARCH_PER_CHAT,
+        maxResults: GLOBAL_SEARCH_MAX_RESULTS,
+      });
+
+      res.json({ results: hits });
     }
   );
 

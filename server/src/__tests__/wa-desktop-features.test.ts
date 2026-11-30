@@ -131,6 +131,47 @@ function createDesktopFeaturesTestApp() {
         ],
       },
     }),
+    getChats: async () => ({
+      data: [
+        { jid: '628123456789@s.whatsapp.net', name: 'Budi', last_message_time: '2026-11-30T09:00:00Z' },
+        { jid: '120363000111@g.us', name: 'Tim Proyek', last_message_time: '2026-11-30T08:00:00Z' },
+      ],
+    }),
+    getChatMessages: async (_deviceId: string, chatJid: string, params: { search?: string }) => {
+      calls.push(`search:${chatJid}:${params.search ?? ''}`);
+      if (chatJid.endsWith('@g.us')) {
+        return {
+          data: [
+            {
+              id: 'g-1',
+              content: 'Invoice proyek sudah dikirim',
+              timestamp: '2026-11-30T08:30:00Z',
+              sender_jid: '628222222222@s.whatsapp.net',
+              sender_display_name: 'Siti',
+              is_from_me: false,
+            },
+          ],
+        };
+      }
+      return {
+        data: [
+          {
+            id: 'p-1',
+            content: 'Tolong cek invoice',
+            timestamp: '2026-11-30T09:00:00Z',
+            sender_jid: '628123456789@s.whatsapp.net',
+            is_from_me: true,
+          },
+          {
+            id: 'p-2',
+            content: 'Tidak relevan',
+            timestamp: '2026-11-30T09:01:00Z',
+            sender_jid: '628123456789@s.whatsapp.net',
+            is_from_me: false,
+          },
+        ],
+      };
+    },
     getContacts: async () => ({ results: { data: [] } }),
     getGroups: async () => ({ results: { data: [] } }),
     getNewsletters: async () => ({ results: { data: [] } }),
@@ -226,5 +267,50 @@ describe('WhatsApp Desktop Feature Endpoints', () => {
       'audio:628123456789@s.whatsapp.net:vn.ogg',
       'edit:m-1:Halo revisi',
     ]);
+  });
+
+  it('searches messages across chats with validation, auth, and rate limit', async () => {
+    const { app, calls } = createDesktopFeaturesTestApp();
+    const viewerLogin = await request(app)
+      .post('/api/auth/login')
+      .send({ identifier: 'viewer', password: 'Viewer123!' });
+    const viewerToken = viewerLogin.body.token as string;
+
+    const unauth = await request(app).get('/api/wa/dev-main/search/messages?q=invoice');
+    expect(unauth.status).toBe(401);
+
+    const tooShort = await request(app)
+      .get('/api/wa/dev-main/search/messages?q=a')
+      .set('Authorization', `Bearer ${viewerToken}`);
+    expect(tooShort.status).toBe(400);
+
+    const tooLong = await request(app)
+      .get(`/api/wa/dev-main/search/messages?q=${'x'.repeat(101)}`)
+      .set('Authorization', `Bearer ${viewerToken}`);
+    expect(tooLong.status).toBe(400);
+
+    const ok = await request(app)
+      .get('/api/wa/dev-main/search/messages?q=Invoice')
+      .set('Authorization', `Bearer ${viewerToken}`);
+    expect(ok.status).toBe(200);
+    expect(ok.body.results.map((r: { messageId: string }) => r.messageId)).toEqual(['p-1', 'g-1']);
+    expect(ok.body.results[0]).toMatchObject({
+      chatJid: '628123456789@s.whatsapp.net',
+      chatName: 'Budi',
+      senderName: 'Anda',
+      isFromMe: true,
+    });
+    expect(ok.body.results[1]).toMatchObject({ chatName: 'Tim Proyek', senderName: 'Siti' });
+    expect(calls).toContain('search:120363000111@g.us:Invoice');
+
+    // 30 requests/minute per user: 3 already used above (invalid ones count too)
+    let lastStatus = 0;
+    for (let i = 0; i < 30; i += 1) {
+      const r = await request(app)
+        .get('/api/wa/dev-main/search/messages?q=invoice')
+        .set('Authorization', `Bearer ${viewerToken}`);
+      lastStatus = r.status;
+    }
+    expect(lastStatus).toBe(429);
   });
 });
