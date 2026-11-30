@@ -592,6 +592,40 @@ export function ChatWindow({
     });
   }
 
+  // Desktop keyboard shortcuts: Ctrl+F (in-chat search), Escape (cancel edit/reply/search)
+  useEffect(() => {
+    const onShortcut = (e: globalThis.KeyboardEvent): void => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') {
+        if (!chat) return;
+        e.preventDefault();
+        setSearchOpen(true);
+        return;
+      }
+      if (e.key === 'Escape') {
+        if (lightboxMedia) {
+          setLightboxZoomed(false);
+          setLightboxMedia(null);
+          return;
+        }
+        if (searchOpen) {
+          setSearchOpen(false);
+          setSearchText('');
+          return;
+        }
+        if (editingMsg) {
+          setEditingMsg(null);
+          setText('');
+          return;
+        }
+        if (replyTo) {
+          setReplyTo(null);
+        }
+      }
+    };
+    window.addEventListener('keydown', onShortcut);
+    return () => window.removeEventListener('keydown', onShortcut);
+  }, [chat, lightboxMedia, searchOpen, editingMsg, replyTo]);
+
   if (!activeDevice || !chat) {
     return (
       <section className="hidden md:flex flex-1 flex-col items-center justify-center bg-[var(--bg-thread)] text-center px-8">
@@ -780,40 +814,6 @@ export function ChatWindow({
       setErrorMsg(err instanceof Error ? err.message : 'Gagal mengirim pesan');
     }
   }
-
-  // Desktop keyboard shortcuts: Ctrl+F (in-chat search), Escape (cancel edit/reply/search)
-  useEffect(() => {
-    const onShortcut = (e: globalThis.KeyboardEvent): void => {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') {
-        if (!chat) return;
-        e.preventDefault();
-        setSearchOpen(true);
-        return;
-      }
-      if (e.key === 'Escape') {
-        if (lightboxMedia) {
-          setLightboxZoomed(false);
-          setLightboxMedia(null);
-          return;
-        }
-        if (searchOpen) {
-          setSearchOpen(false);
-          setSearchText('');
-          return;
-        }
-        if (editingMsg) {
-          setEditingMsg(null);
-          setText('');
-          return;
-        }
-        if (replyTo) {
-          setReplyTo(null);
-        }
-      }
-    };
-    window.addEventListener('keydown', onShortcut);
-    return () => window.removeEventListener('keydown', onShortcut);
-  }, [chat, lightboxMedia, searchOpen, editingMsg, replyTo]);
 
   function handleKeyDown(e: KeyboardEvent<HTMLTextAreaElement>): void {
     if (e.key === 'ArrowUp' && !text.trim() && !editingMsg && !replyTo && canSend) {
