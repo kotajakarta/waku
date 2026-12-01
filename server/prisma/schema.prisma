@@ -288,3 +288,14 @@ model GowaServer {
 
   @@map("gowa_servers")
 }
+
+model SyncTombstone {
+  id        String   @id @default(cuid())
+  tableName String   @map("table_name")
+  recordId  String   @map("record_id")
+  deletedAt DateTime @default(now()) @map("deleted_at")
+
+  @@unique([tableName, recordId])
+  @@index([deletedAt])
+  @@map("sync_tombstones")
+}

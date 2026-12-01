@@ -26,6 +26,7 @@ import {
   RotateCcw,
   X,
   AlertCircle,
+  Database,
 } from 'lucide-react';
 import { api, formatJidLabel, getStoredToken, setStoredToken } from './lib/api';
 import {
@@ -63,6 +64,7 @@ import { NewChatModal } from './components/NewChatModal';
 import { ProfileModal } from './components/ProfileModal';
 import { invalidateAvatarCache } from './components/Avatar';
 import { GowaServersModal } from './components/GowaServersModal';
+import { DbSyncModal } from './components/DbSyncModal';
 import { ContactsCrmModal } from './components/ContactsCrmModal';
 import { TemplatesModal } from './components/TemplatesModal';
 import { BroadcastModal } from './components/BroadcastModal';
@@ -104,6 +106,7 @@ export function App() {
   const [showNewChatModal, setShowNewChatModal] = useState(false);
   const [showProfileModal, setShowProfileModal] = useState(false);
   const [showServersModal, setShowServersModal] = useState(false);
+  const [showDbSyncModal, setShowDbSyncModal] = useState(false);
   const [showCrmModal, setShowCrmModal] = useState(false);
   const [labelsRefreshKey, setLabelsRefreshKey] = useState(0);
   const [showTemplatesModal, setShowTemplatesModal] = useState(false);
@@ -1442,6 +1445,18 @@ export function App() {
 
                   <button
                     type="button"
+                    onClick={() => setShowDbSyncModal(true)}
+                    title="Sync Database"
+                    className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-md text-xs font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition cursor-pointer ${
+                      navCollapsed ? 'justify-center' : ''
+                    }`}
+                  >
+                    <Database className="h-4 w-4 shrink-0" />
+                    {!navCollapsed && <span>Sync Database</span>}
+                  </button>
+
+                  <button
+                    type="button"
                     onClick={() => setShowAdminModal(true)}
                     title="Tim & Hak Akses"
                     className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-md text-xs font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition cursor-pointer ${
@@ -1681,6 +1696,16 @@ export function App() {
         <GowaServersModal
           onClose={() => setShowServersModal(false)}
           onChanged={() => {
+            void loadSession();
+            void fetchChatsAndStatus(false);
+          }}
+        />
+      )}
+
+      {showDbSyncModal && user.role === 'ADMIN' && (
+        <DbSyncModal
+          onClose={() => setShowDbSyncModal(false)}
+          onDataPulled={() => {
             void loadSession();
             void fetchChatsAndStatus(false);
           }}

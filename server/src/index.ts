@@ -1,9 +1,11 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { loadEnv } from './lib/env.js';
-import { getPrisma, initDatabase } from './lib/prisma.js';
+import { getPrisma, getRawPrisma, initDatabase, isSqliteDatabaseUrl } from './lib/prisma.js';
 import { encryptSecret } from './lib/crypto.js';
 import { createDynamicGowaClient } from './services/gowaManager.js';
+import { DbSyncService } from './services/dbSyncService.js';
+import { DbSyncScheduler } from './services/dbSyncScheduler.js';
 import { createApp } from './app.js';
 
 function resolveStaticDir(): string | undefined {
@@ -71,12 +73,24 @@ async function bootstrap(): Promise<void> {
   }
 
   const staticDir = resolveStaticDir();
+  const rawPrisma = getRawPrisma();
+  const dbSyncService = new DbSyncService({
+    localRawPrisma: rawPrisma,
+    encryptionKey: env.encryptionKey,
+    isSqliteMode: isSqliteDatabaseUrl(env.databaseUrl),
+  });
+  const dbSyncScheduler = new DbSyncScheduler(dbSyncService);
+  dbSyncScheduler.start();
+
   const app = createApp({
     prisma,
+    rawPrisma,
     gowa,
     jwtSecret: env.jwtSecret,
     encryptionKey: env.encryptionKey,
     onGowaServerChanged: () => gowa.invalidate(),
+    onSyncConfigChanged: () => dbSyncScheduler.reload(),
+    dbSyncService,
     corsOrigin: env.corsOrigin,
     webhookSecret: env.webhookSecret,
     staticDir,

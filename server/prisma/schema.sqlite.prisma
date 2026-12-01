@@ -284,3 +284,44 @@ model GowaServer {
 
   @@map("gowa_servers")
 }
+
+model DbSyncConfig {
+  id                 String    @id @default("default")
+  enabled            Boolean   @default(false)
+  deviceRole         String    @default("PRIMARY") @map("device_role")
+  remoteUrlEncrypted String    @default("") @map("remote_url_encrypted")
+  scheduleMode       String    @default("interval") @map("schedule_mode")
+  intervalMinutes    Int       @default(30) @map("interval_minutes")
+  dailyTime          String    @default("17:30") @map("daily_time")
+  autoPullOnStartup  Boolean   @default(false) @map("auto_pull_on_startup")
+  lastSyncAt         DateTime? @map("last_sync_at")
+  lastSyncDirection  String?   @map("last_sync_direction")
+  lastSyncStatus     String    @default("IDLE") @map("last_sync_status")
+  lastSyncSummary    String?   @map("last_sync_summary")
+  lastSyncError      String?   @map("last_sync_error")
+  updatedAt          DateTime  @updatedAt @map("updated_at")
+
+  @@map("db_sync_configs")
+}
+
+model SyncState {
+  tableName     String    @id @map("table_name")
+  lastPushAt    DateTime? @map("last_push_at")
+  lastPullAt    DateTime? @map("last_pull_at")
+  lastPushCount Int       @default(0) @map("last_push_count")
+  lastPullCount Int       @default(0) @map("last_pull_count")
+  updatedAt     DateTime  @updatedAt @map("updated_at")
+
+  @@map("sync_states")
+}
+
+model SyncTombstone {
+  id        String   @id @default(cuid())
+  tableName String   @map("table_name")
+  recordId  String   @map("record_id")
+  deletedAt DateTime @default(now()) @map("deleted_at")
+
+  @@unique([tableName, recordId])
+  @@index([deletedAt])
+  @@map("sync_tombstones")
+}

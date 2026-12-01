@@ -916,7 +916,95 @@ export const api = {
       body: JSON.stringify(payload),
     });
   },
+
+  async getDbSyncConfig(): Promise<DbSyncConfigResponse> {
+    return apiFetch('/api/admin/sync/config');
+  },
+
+  async updateDbSyncConfig(payload: {
+    enabled?: boolean;
+    deviceRole?: 'PRIMARY' | 'SECONDARY';
+    remoteUrl?: string;
+    clearRemoteUrl?: boolean;
+    scheduleMode?: 'manual' | 'interval' | 'daily';
+    intervalMinutes?: number;
+    dailyTime?: string;
+    autoPullOnStartup?: boolean;
+  }): Promise<DbSyncConfigResponse> {
+    return apiFetch('/api/admin/sync/config', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  async testDbSyncConnection(remoteUrl?: string): Promise<DbSyncTestResult> {
+    return apiFetch('/api/admin/sync/test', {
+      method: 'POST',
+      body: JSON.stringify(remoteUrl ? { remoteUrl } : {}),
+    });
+  },
+
+  async runDbSyncPush(): Promise<DbSyncRunResult> {
+    return apiFetch('/api/admin/sync/push', {
+      method: 'POST',
+    });
+  },
+
+  async runDbSyncPull(): Promise<DbSyncRunResult> {
+    return apiFetch('/api/admin/sync/pull', {
+      method: 'POST',
+    });
+  },
 };
+
+export interface DbSyncTableState {
+  tableName: string;
+  lastPushAt: string | null;
+  lastPullAt: string | null;
+  lastPushCount: number;
+  lastPullCount: number;
+}
+
+export interface DbSyncTableSummary {
+  tableName: string;
+  upserted: number;
+  deleted: number;
+}
+
+export interface DbSyncRunResult {
+  direction: 'PUSH' | 'PULL';
+  startedAt: string;
+  finishedAt: string;
+  totalUpserted: number;
+  totalDeleted: number;
+  tables: DbSyncTableSummary[];
+}
+
+export interface DbSyncTestResult {
+  ok: boolean;
+  latencyMs: number;
+  schemaReady: boolean;
+  error?: string;
+}
+
+export interface DbSyncConfigResponse {
+  isSqliteMode: boolean;
+  enabled: boolean;
+  deviceRole: 'PRIMARY' | 'SECONDARY';
+  hasRemoteUrl: boolean;
+  remoteUrlMasked: string;
+  scheduleMode: 'manual' | 'interval' | 'daily';
+  intervalMinutes: number;
+  dailyTime: string;
+  autoPullOnStartup: boolean;
+  lastSyncAt: string | null;
+  lastSyncDirection: 'PUSH' | 'PULL' | null;
+  lastSyncStatus: 'IDLE' | 'RUNNING' | 'SUCCESS' | 'ERROR';
+  lastSyncSummary: DbSyncRunResult | null;
+  lastSyncError: string | null;
+  isRunning: boolean;
+  tables: DbSyncTableState[];
+}
 
 export function formatChatTime(iso: string): string {
   if (!iso) return '';

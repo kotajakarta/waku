@@ -11,16 +11,22 @@ import { createWaRouter } from './routes/wa.js';
 import { createCrmRouter } from './routes/crm.js';
 import { createAiRouter } from './routes/ai.js';
 import { createWebhookRouter } from './routes/webhook.js';
+import { createSyncRouter } from './routes/sync.js';
 import { GowaApiError, type GowaClient } from './services/gowaClient.js';
 import { createDefaultMediaCache, type MediaDiskCache } from './services/mediaCache.js';
 import { SseHub } from './services/sseHub.js';
+import { DbSyncService } from './services/dbSyncService.js';
+import { isSqliteDatabaseUrl } from './lib/prisma.js';
 
 export interface AppDependencies {
   prisma: PrismaClient;
+  rawPrisma?: PrismaClient;
   gowa: GowaClient;
   jwtSecret: string;
   encryptionKey?: string;
   onGowaServerChanged?: () => void;
+  onSyncConfigChanged?: () => void;
+  dbSyncService?: DbSyncService;
   corsOrigin?: string;
   webhookSecret?: string;
   sseHub?: SseHub;
@@ -32,6 +38,13 @@ export function createApp(deps: AppDependencies): Express {
   const app = express();
   const sseHub = deps.sseHub ?? new SseHub();
   const mediaCache = deps.mediaCache ?? createDefaultMediaCache();
+  const dbSyncService =
+    deps.dbSyncService ??
+    new DbSyncService({
+      localRawPrisma: deps.rawPrisma ?? deps.prisma,
+      encryptionKey: deps.encryptionKey ?? deps.jwtSecret,
+      isSqliteMode: isSqliteDatabaseUrl(),
+    });
 
   app.use(
     helmet({
@@ -62,6 +75,12 @@ export function createApp(deps: AppDependencies): Express {
     createAuthRouter(deps.prisma, deps.jwtSecret, {
       encryptionKey: deps.encryptionKey,
       onGowaServerChanged: deps.onGowaServerChanged,
+    })
+  );
+  app.use(
+    '/api/admin/sync',
+    createSyncRouter(deps.prisma, dbSyncService, deps.jwtSecret, {
+      onConfigChanged: deps.onSyncConfigChanged,
     })
   );
   app.use(
