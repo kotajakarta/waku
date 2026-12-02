@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -240,12 +241,21 @@ export function ChatWindow({
 
   const bottomRef = useRef<HTMLDivElement | null>(null);
   const streamRef = useRef<HTMLDivElement | null>(null);
+  const streamContentRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const imageInputRef = useRef<HTMLInputElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const dragCounterRef = useRef(0);
   const isNearBottomRef = useRef(true);
   const prevChatJidRef = useRef<string | null>(null);
+  const prevMessagesRef = useRef<MessageItem[] | null>(null);
+  const pendingInitialScrollRef = useRef<string | null>(null);
+  const loadingOlderRef = useRef(loadingOlder);
+  loadingOlderRef.current = loadingOlder;
+  const jumpToMessageIdRef = useRef(jumpToMessageId);
+  jumpToMessageIdRef.current = jumpToMessageId;
+  const lastScrollTopRef = useRef(0);
+  const autoScrollingUntilRef = useRef(0);
   const typingActiveRef = useRef(false);
   const lastTypingSentRef = useRef(0);
   const typingStopTimerRef = useRef<number | null>(null);
@@ -304,20 +314,86 @@ export function ChatWindow({
     }
   }, []);
 
-  // Scroll to bottom when switching chat or when new messages arrive while user is near bottom
-  useEffect(() => {
-    const chatChanged = prevChatJidRef.current !== (chat?.jid ?? null);
-    prevChatJidRef.current = chat?.jid ?? null;
-    if (chatChanged) {
-      isNearBottomRef.current = true;
-      setShowScrollBottom(false);
-      bottomRef.current?.scrollIntoView({ behavior: 'auto' });
+  const firstMessageId = orderedMessages[0]?.id ?? null;
+  const lastMessageId = orderedMessages[orderedMessages.length - 1]?.id ?? null;
+
+  const scrollToBottomInstant = useCallback((): void => {
+    const el = streamRef.current;
+    if (!el) return;
+    el.scrollTop = el.scrollHeight;
+    lastScrollTopRef.current = el.scrollTop;
+    isNearBottomRef.current = true;
+    setShowScrollBottom(false);
+  }, []);
+
+  // Scroll to bottom when switching chat, after initial messages arrive, or when new messages arrive while user is near bottom
+  useLayoutEffect(() => {
+    const currentJid = chat?.jid ?? null;
+    const chatChanged = prevChatJidRef.current !== currentJid;
+    const messagesRefChanged = prevMessagesRef.current !== messages;
+    prevChatJidRef.current = currentJid;
+    prevMessagesRef.current = messages;
+
+    if (!currentJid) {
+      pendingInitialScrollRef.current = null;
       return;
     }
+
+    if (chatChanged) {
+      pendingInitialScrollRef.current = jumpToMessageId ? null : currentJid;
+      isNearBottomRef.current = true;
+      setShowScrollBottom(false);
+    }
+
+    if (jumpToMessageId) {
+      pendingInitialScrollRef.current = null;
+      return;
+    }
+
+    if (pendingInitialScrollRef.current === currentJid) {
+      scrollToBottomInstant();
+      const hasFreshMessagesForChat =
+        !loading && orderedMessages.length > 0 && (!chatChanged || messagesRefChanged);
+      if (hasFreshMessagesForChat) {
+        pendingInitialScrollRef.current = null;
+      }
+      return;
+    }
+
     if (isNearBottomRef.current && !loadingOlder) {
+      autoScrollingUntilRef.current = Date.now() + 450;
       bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
     }
-  }, [chat?.jid, orderedMessages.length, chatOutbox.length, loadingOlder]);
+  }, [
+    chat?.jid,
+    messages,
+    firstMessageId,
+    lastMessageId,
+    orderedMessages.length,
+    chatOutbox.length,
+    loading,
+    loadingOlder,
+    jumpToMessageId,
+    scrollToBottomInstant,
+  ]);
+
+  // Keep viewport pinned to bottom when async media (images/videos) finishes loading and expands content height
+  useEffect(() => {
+    const contentEl = streamContentRef.current;
+    if (!contentEl || typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(() => {
+      if (
+        !isNearBottomRef.current ||
+        loadingOlderRef.current ||
+        jumpToMessageIdRef.current
+      ) {
+        return;
+      }
+      scrollToBottomInstant();
+    });
+    observer.observe(contentEl);
+    return () => observer.disconnect();
+  }, [chat?.jid, activeDevice?.gowaDeviceId, scrollToBottomInstant]);
 
   // Auto-resize composer textarea
   useEffect(() => {
@@ -515,6 +591,18 @@ export function ChatWindow({
     const el = streamRef.current;
     if (!el) return;
     const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    const scrolledUp = el.scrollTop < lastScrollTopRef.current - 2;
+    lastScrollTopRef.current = el.scrollTop;
+
+    if (scrolledUp) {
+      pendingInitialScrollRef.current = null;
+      autoScrollingUntilRef.current = 0;
+    }
+
+    if (!scrolledUp && Date.now() < autoScrollingUntilRef.current) {
+      return;
+    }
+
     const nearBottom = distFromBottom < 200;
     isNearBottomRef.current = nearBottom;
     setShowScrollBottom(!nearBottom);
@@ -1550,9 +1638,10 @@ export function ChatWindow({
       {/* Messages Stream */}
       <div
         ref={streamRef}
-        className="flex-1 overflow-y-auto px-4 md:px-8 py-5 space-y-2 relative"
+        className="flex-1 overflow-y-auto px-4 md:px-8 py-5 relative"
         onScroll={handleStreamScroll}
       >
+        <div ref={streamContentRef} className="space-y-2">
         {hasMoreMessages && onLoadOlderMessages && !searchText.trim() && (
           <div className="flex justify-center pb-3">
             <button
@@ -2074,6 +2163,7 @@ export function ChatWindow({
           </div>
         ))}
         <div ref={bottomRef} />
+        </div>
       </div>
 
       {/* Floating Scroll-to-Bottom Button */}

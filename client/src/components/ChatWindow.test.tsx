@@ -136,4 +136,121 @@ describe('ChatWindow', () => {
     expect(text).toContain('pesan saya');
     expect(errors.filter((e) => /Error|Warning: Each child/.test(String(e)))).toEqual([]);
   });
+
+  function makeMessages(jid: string, count: number, prefix: string): MessageItem[] {
+    return Array.from({ length: count }, (_, idx) => ({
+      id: `${prefix}-${idx + 1}`,
+      chat_jid: jid,
+      sender_jid: jid,
+      content: `Pesan ${prefix} #${idx + 1}`,
+      timestamp: new Date(Date.UTC(2026, 10, 30, 8, 0, idx)).toISOString(),
+      is_from_me: idx % 2 === 1,
+    }));
+  }
+
+  function mockScrollMetrics(el: HTMLElement, scrollHeight: number, clientHeight = 600): void {
+    Object.defineProperty(el, 'scrollHeight', {
+      configurable: true,
+      get: () => scrollHeight,
+    });
+    Object.defineProperty(el, 'clientHeight', {
+      configurable: true,
+      get: () => clientHeight,
+    });
+  }
+
+  it('scrolls to the very bottom when switching between two chats with the same message count (cached switch)', () => {
+    const chatA: ChatItem = { jid: '628111@s.whatsapp.net', name: 'Andi', last_message_time: '2026-11-30T09:00:00Z' };
+    const chatB: ChatItem = { jid: '628222@s.whatsapp.net', name: 'Budi', last_message_time: '2026-11-30T09:05:00Z' };
+    const msgsA = makeMessages(chatA.jid, 60, 'a');
+    const msgsB = makeMessages(chatB.jid, 60, 'b');
+
+    mount(baseProps({ chats: [chatA, chatB], chat: chatA, messages: msgsA }));
+    const streamEl = container.querySelector('.overflow-y-auto') as HTMLDivElement;
+    expect(streamEl).toBeTruthy();
+
+    mockScrollMetrics(streamEl, 2000, 600);
+    streamEl.scrollTop = 1400;
+
+    // Render 1 of chat switch (mirrors App.tsx: selectedChat changes before effect swaps messages)
+    act(() => root.render(createElement(ChatWindow, baseProps({ chats: [chatA, chatB], chat: chatB, messages: msgsA }))));
+
+    // Render 2: App.tsx effect replaces messages with Chat B's 60 cached messages (taller DOM)
+    mockScrollMetrics(streamEl, 5200, 600);
+    act(() => root.render(createElement(ChatWindow, baseProps({ chats: [chatA, chatB], chat: chatB, messages: msgsB }))));
+
+    expect(streamEl.scrollTop).toBe(5200);
+  });
+
+  it('snaps instantly to the bottom once uncached chat messages finish loading', () => {
+    const chatA: ChatItem = { jid: '628111@s.whatsapp.net', name: 'Andi', last_message_time: '2026-11-30T09:00:00Z' };
+    const chatB: ChatItem = { jid: '628222@s.whatsapp.net', name: 'Budi', last_message_time: '2026-11-30T09:05:00Z' };
+    const msgsA = makeMessages(chatA.jid, 60, 'a');
+    const msgsB = makeMessages(chatB.jid, 60, 'b');
+
+    mount(baseProps({ chats: [chatA, chatB], chat: chatA, messages: msgsA }));
+    const streamEl = container.querySelector('.overflow-y-auto') as HTMLDivElement;
+    mockScrollMetrics(streamEl, 2000, 600);
+    streamEl.scrollTop = 1400;
+
+    // Switch to uncached chat B: loading=true, messages=[]
+    mockScrollMetrics(streamEl, 600, 600);
+    act(() =>
+      root.render(
+        createElement(ChatWindow, baseProps({ chats: [chatA, chatB], chat: chatB, messages: [], loading: true }))
+      )
+    );
+    streamEl.scrollTop = 0;
+
+    // API returns 60 messages for chat B
+    mockScrollMetrics(streamEl, 4800, 600);
+    act(() =>
+      root.render(
+        createElement(ChatWindow, baseProps({ chats: [chatA, chatB], chat: chatB, messages: msgsB, loading: false }))
+      )
+    );
+
+    expect(streamEl.scrollTop).toBe(4800);
+  });
+
+  it('keeps scroll pinned to bottom when async media increases content height, unless user scrolled up', () => {
+    let resizeCallback: ResizeObserverCallback | null = null;
+    class MockResizeObserver {
+      constructor(cb: ResizeObserverCallback) {
+        resizeCallback = cb;
+      }
+      observe(): void {}
+      unobserve(): void {}
+      disconnect(): void {}
+    }
+    vi.stubGlobal('ResizeObserver', MockResizeObserver);
+
+    const chatB: ChatItem = { jid: '628222@s.whatsapp.net', name: 'Budi', last_message_time: '2026-11-30T09:05:00Z' };
+    const msgsB = makeMessages(chatB.jid, 30, 'b');
+
+    mount(baseProps({ chats: [chatB], chat: chatB, messages: msgsB }));
+    const streamEl = container.querySelector('.overflow-y-auto') as HTMLDivElement;
+    mockScrollMetrics(streamEl, 3000, 600);
+    streamEl.scrollTop = 3000;
+
+    // Simulate images finishing load and growing scrollHeight from 3000 -> 4200
+    mockScrollMetrics(streamEl, 4200, 600);
+    act(() => {
+      resizeCallback?.([] as ResizeObserverEntry[], {} as ResizeObserver);
+    });
+    expect(streamEl.scrollTop).toBe(4200);
+
+    // User manually scrolls up to read older messages
+    streamEl.scrollTop = 1200;
+    act(() => {
+      streamEl.dispatchEvent(new Event('scroll'));
+    });
+
+    // Another image loads and grows scrollHeight to 4600: must NOT yank user back to bottom
+    mockScrollMetrics(streamEl, 4600, 600);
+    act(() => {
+      resizeCallback?.([] as ResizeObserverEntry[], {} as ResizeObserver);
+    });
+    expect(streamEl.scrollTop).toBe(1200);
+  });
 });

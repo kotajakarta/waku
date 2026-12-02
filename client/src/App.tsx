@@ -1554,6 +1554,7 @@ export function App() {
               loading={chatsLoading}
               selectedChatJid={liveSelectedChat?.jid ?? null}
               onSelectChat={(chat) => {
+                setPendingJumpMessageId(null);
                 setSelectedChat(chat);
                 void handleUpdateChatPref(chat.jid, { markRead: true, markedUnread: false });
               }}
