@@ -162,9 +162,9 @@ export function DbSyncModal({ onClose, onDataPulled }: DbSyncModalProps) {
       aria-modal="true"
       aria-label="Sinkronisasi Database Terencana"
     >
-      <div className="w-full max-w-2xl max-h-[90vh] bg-[var(--bg-panel)] border border-[var(--border-subtle)] rounded-xl shadow-2xl flex flex-col overflow-hidden">
+      <div className="w-full max-w-2xl max-h-[90vh] bg-[var(--bg-surface)] border border-[var(--border-default)] rounded-xl shadow-2xl flex flex-col overflow-hidden">
         {/* Header */}
-        <div className="px-5 py-4 border-b border-[var(--border-subtle)] flex items-center justify-between gap-3">
+        <div className="px-5 py-4 border-b border-[var(--border-default)] flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">
             <div className="w-9 h-9 rounded-lg bg-emerald-500/15 text-emerald-500 flex items-center justify-center">
               <Database className="w-5 h-5" />
@@ -199,7 +199,7 @@ export function DbSyncModal({ onClose, onDataPulled }: DbSyncModalProps) {
             <>
               {/* Mode & Last Sync Status Banner */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div className="p-3 rounded-lg bg-[var(--bg-input)] border border-[var(--border-subtle)]">
+                <div className="p-3 rounded-lg bg-[var(--bg-input)] border border-[var(--border-default)]">
                   <div className="text-[11px] text-[var(--text-muted)] mb-1">Mode Database Aktif</div>
                   <div className="font-semibold text-[var(--text-primary)] flex items-center gap-1.5">
                     <span
@@ -210,7 +210,7 @@ export function DbSyncModal({ onClose, onDataPulled }: DbSyncModalProps) {
                     {isSqliteMode ? 'SQLite Lokal (Siap Sync)' : 'PostgreSQL Langsung'}
                   </div>
                 </div>
-                <div className="p-3 rounded-lg bg-[var(--bg-input)] border border-[var(--border-subtle)]">
+                <div className="p-3 rounded-lg bg-[var(--bg-input)] border border-[var(--border-default)]">
                   <div className="text-[11px] text-[var(--text-muted)] mb-1">Status Terakhir</div>
                   <div className="font-semibold text-[var(--text-primary)] flex items-center justify-between gap-2">
                     <span>
@@ -230,7 +230,7 @@ export function DbSyncModal({ onClose, onDataPulled }: DbSyncModalProps) {
               </div>
 
               {!isSqliteMode && (
-                <div className="p-3 rounded-lg bg-amber-500/10 border border-amber-500/30 text-amber-200 flex items-start gap-2">
+                <div className="p-3 rounded-lg bg-amber-500/10 border border-amber-500/30 text-amber-700 dark:text-amber-200 flex items-start gap-2">
                   <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-400" />
                   <div>
                     Aplikasi saat ini terhubung langsung ke <strong>PostgreSQL Langsung</strong>.
@@ -265,7 +265,7 @@ export function DbSyncModal({ onClose, onDataPulled }: DbSyncModalProps) {
               )}
 
               {lastRunResult && (
-                <div className="p-3 rounded-lg bg-[var(--bg-input)] border border-[var(--border-subtle)] text-[var(--text-secondary)]">
+                <div className="p-3 rounded-lg bg-[var(--bg-input)] border border-[var(--border-default)] text-[var(--text-secondary)]">
                   Ringkasan {lastRunResult.direction}:{' '}
                   <strong className="text-[var(--text-primary)]">
                     {lastRunResult.totalUpserted} baris
@@ -293,7 +293,7 @@ export function DbSyncModal({ onClose, onDataPulled }: DbSyncModalProps) {
                       className={`p-3 rounded-lg border text-left transition cursor-pointer disabled:opacity-50 ${
                         deviceRole === 'PRIMARY'
                           ? 'border-emerald-500 bg-emerald-500/10 text-[var(--text-primary)]'
-                          : 'border-[var(--border-subtle)] bg-[var(--bg-input)] text-[var(--text-secondary)]'
+                          : 'border-[var(--border-default)] bg-[var(--bg-input)] text-[var(--text-secondary)]'
                       }`}
                     >
                       <div className="font-semibold">Primary (PC Kantor)</div>
@@ -308,7 +308,7 @@ export function DbSyncModal({ onClose, onDataPulled }: DbSyncModalProps) {
                       className={`p-3 rounded-lg border text-left transition cursor-pointer disabled:opacity-50 ${
                         deviceRole === 'SECONDARY'
                           ? 'border-emerald-500 bg-emerald-500/10 text-[var(--text-primary)]'
-                          : 'border-[var(--border-subtle)] bg-[var(--bg-input)] text-[var(--text-secondary)]'
+                          : 'border-[var(--border-default)] bg-[var(--bg-input)] text-[var(--text-secondary)]'
                       }`}
                     >
                       <div className="font-semibold">Secondary (PC Rumah)</div>
@@ -340,13 +340,13 @@ export function DbSyncModal({ onClose, onDataPulled }: DbSyncModalProps) {
                           ? 'Kosongkan jika tidak ingin mengganti URL...'
                           : 'postgresql://user:password@host:5432/dbname'
                       }
-                      className="flex-1 px-3 py-2 rounded-lg bg-[var(--bg-input)] border border-[var(--border-subtle)] text-[var(--text-primary)] text-xs focus:outline-none focus:border-emerald-500 disabled:opacity-50"
+                      className="flex-1 px-3 py-2 rounded-lg bg-[var(--bg-input)] border border-[var(--border-default)] text-[var(--text-primary)] text-xs focus:outline-none focus:border-emerald-500 disabled:opacity-50"
                     />
                     <button
                       type="button"
                       disabled={!isSqliteMode || testing || (!remoteUrlInput.trim() && !config?.hasRemoteUrl)}
                       onClick={() => void handleTestConnection()}
-                      className="px-3 py-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-input)] hover:bg-[var(--bg-hover)] text-[var(--text-primary)] font-medium flex items-center gap-1.5 transition cursor-pointer disabled:opacity-50"
+                      className="px-3 py-2 rounded-lg border border-[var(--border-default)] bg-[var(--bg-input)] hover:bg-[var(--bg-hover)] text-[var(--text-primary)] font-medium flex items-center gap-1.5 transition cursor-pointer disabled:opacity-50"
                     >
                       <Plug className="w-3.5 h-3.5" />
                       {testing ? 'Menguji...' : 'Test Koneksi'}
@@ -355,7 +355,7 @@ export function DbSyncModal({ onClose, onDataPulled }: DbSyncModalProps) {
                 </div>
 
                 {/* Jadwal */}
-                <div className="p-3.5 rounded-lg bg-[var(--bg-input)] border border-[var(--border-subtle)] space-y-3">
+                <div className="p-3.5 rounded-lg bg-[var(--bg-input)] border border-[var(--border-default)] space-y-3">
                   <label className="flex items-center justify-between gap-2 cursor-pointer">
                     <span className="font-medium text-[var(--text-primary)] flex items-center gap-1.5">
                       <Clock className="w-3.5 h-3.5 text-emerald-500" />
@@ -382,7 +382,7 @@ export function DbSyncModal({ onClose, onDataPulled }: DbSyncModalProps) {
                           onChange={(e) =>
                             setScheduleMode(e.target.value as 'manual' | 'interval' | 'daily')
                           }
-                          className="w-full px-2.5 py-2 rounded-lg bg-[var(--bg-panel)] border border-[var(--border-subtle)] text-[var(--text-primary)] text-xs"
+                          className="w-full px-2.5 py-2 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-default)] text-[var(--text-primary)] text-xs"
                         >
                           <option value="interval">Interval (setiap X menit)</option>
                           <option value="daily">Harian (jam tertentu)</option>
@@ -402,7 +402,7 @@ export function DbSyncModal({ onClose, onDataPulled }: DbSyncModalProps) {
                             disabled={!isSqliteMode}
                             value={intervalMinutes}
                             onChange={(e) => setIntervalMinutes(Number(e.target.value) || 30)}
-                            className="w-full px-2.5 py-2 rounded-lg bg-[var(--bg-panel)] border border-[var(--border-subtle)] text-[var(--text-primary)] text-xs"
+                            className="w-full px-2.5 py-2 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-default)] text-[var(--text-primary)] text-xs"
                           />
                         </div>
                       )}
@@ -417,7 +417,7 @@ export function DbSyncModal({ onClose, onDataPulled }: DbSyncModalProps) {
                             disabled={!isSqliteMode}
                             value={dailyTime}
                             onChange={(e) => setDailyTime(e.target.value)}
-                            className="w-full px-2.5 py-2 rounded-lg bg-[var(--bg-panel)] border border-[var(--border-subtle)] text-[var(--text-primary)] text-xs"
+                            className="w-full px-2.5 py-2 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-default)] text-[var(--text-primary)] text-xs"
                           />
                         </div>
                       )}
@@ -463,7 +463,7 @@ export function DbSyncModal({ onClose, onDataPulled }: DbSyncModalProps) {
                   <button
                     type="submit"
                     disabled={!isSqliteMode || saving}
-                    className="px-4 py-2 rounded-lg bg-[var(--bg-hover)] hover:bg-emerald-500/20 border border-[var(--border-subtle)] text-[var(--text-primary)] font-semibold transition cursor-pointer disabled:opacity-50"
+                    className="px-4 py-2 rounded-lg bg-[var(--bg-hover)] hover:bg-emerald-500/20 border border-[var(--border-default)] text-[var(--text-primary)] font-semibold transition cursor-pointer disabled:opacity-50"
                   >
                     {saving ? 'Menyimpan...' : 'Simpan Pengaturan'}
                   </button>
@@ -471,7 +471,7 @@ export function DbSyncModal({ onClose, onDataPulled }: DbSyncModalProps) {
               </form>
 
               {/* Encryption Note */}
-              <div className="p-3 rounded-lg bg-[var(--bg-input)] border border-[var(--border-subtle)] text-[11px] text-[var(--text-muted)] flex items-start gap-2">
+              <div className="p-3 rounded-lg bg-[var(--bg-input)] border border-[var(--border-default)] text-[11px] text-[var(--text-muted)] flex items-start gap-2">
                 <ShieldCheck className="w-4 h-4 shrink-0 text-emerald-500 mt-0.5" />
                 <div>
                   Pastikan nilai <code className="text-[var(--text-primary)]">APP_ENCRYPTION_KEY</code>{' '}
@@ -483,7 +483,7 @@ export function DbSyncModal({ onClose, onDataPulled }: DbSyncModalProps) {
 
               {/* Per-Table Status (Collapsible) */}
               {config && config.tables.length > 0 && (
-                <div className="border border-[var(--border-subtle)] rounded-lg overflow-hidden">
+                <div className="border border-[var(--border-default)] rounded-lg overflow-hidden">
                   <button
                     type="button"
                     onClick={() => setShowTables((v) => !v)}
@@ -497,7 +497,7 @@ export function DbSyncModal({ onClose, onDataPulled }: DbSyncModalProps) {
                     )}
                   </button>
                   {showTables && (
-                    <div className="max-h-56 overflow-y-auto divide-y divide-[var(--border-subtle)]">
+                    <div className="max-h-56 overflow-y-auto divide-y divide-[var(--border-default)]">
                       {config.tables.map((t) => (
                         <div
                           key={t.tableName}

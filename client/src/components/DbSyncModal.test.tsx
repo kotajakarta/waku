@@ -72,6 +72,10 @@ describe('DbSyncModal', () => {
 
     expect(container.textContent).toContain('SQLite Lokal');
     expect(container.textContent).toContain('postgresql://sync:***@10.0.0.5:5432/waku');
+    const dialogPanel = container.querySelector('[role="dialog"] > div');
+    expect(dialogPanel?.className).toContain('bg-[var(--bg-surface)]');
+    expect(container.innerHTML).not.toContain('--bg-panel');
+    expect(container.innerHTML).not.toContain('--border-subtle');
 
     const findButton = (label: string): HTMLButtonElement | undefined =>
       Array.from(container.querySelectorAll('button')).find((b) =>
