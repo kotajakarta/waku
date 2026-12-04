@@ -253,4 +253,87 @@ describe('ChatWindow', () => {
     });
     expect(streamEl.scrollTop).toBe(1200);
   });
+
+  it('renders incoming call messages with a call icon instead of a document/media download card', () => {
+    const callMsg: MessageItem = {
+      id: 'call-1',
+      chat_jid: chat.jid,
+      sender_jid: chat.jid,
+      content: 'Incoming call',
+      media_type: 'call',
+      timestamp: '2026-11-30T09:10:00Z',
+      is_from_me: false,
+    };
+    mount(baseProps({ chat, messages: [callMsg] }));
+
+    const bubble = container.querySelector('#msg-bubble-call-1');
+    expect(bubble).not.toBeNull();
+    expect(bubble?.querySelector('[data-testid="call-message-card"]')).not.toBeNull();
+    expect(bubble?.querySelector('[aria-label="Panggilan masuk"]')).not.toBeNull();
+    expect(bubble?.querySelector('a[download]')).toBeNull();
+    expect(bubble?.textContent ?? '').not.toContain('Dokumen');
+  });
+
+  it('allows panning (dragging) a zoomed image in the lightbox without immediately zooming out', async () => {
+    const imgMsg: MessageItem = {
+      id: 'img-1',
+      chat_jid: chat.jid,
+      sender_jid: chat.jid,
+      content: '',
+      media_type: 'image',
+      filename: 'foto.jpg',
+      url: 'https://gowa.internal/foto.jpg',
+      timestamp: '2026-11-30T09:11:00Z',
+      is_from_me: false,
+    };
+    mount(baseProps({ chat, messages: [imgMsg] }));
+
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    });
+
+    const thumb = container.querySelector('img[alt="foto.jpg"]') as HTMLImageElement | null;
+    expect(thumb).not.toBeNull();
+
+    act(() => {
+      thumb!.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    });
+
+    const previewImg = container.querySelector(
+      '[data-testid="lightbox-image"]'
+    ) as HTMLImageElement | null;
+    expect(previewImg).not.toBeNull();
+    expect(previewImg?.getAttribute('draggable')).toBe('false');
+
+    // Click to zoom in
+    act(() => {
+      previewImg!.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    });
+    expect(previewImg!.style.transform).toContain('scale(2)');
+
+    // Drag to pan while zoomed
+    act(() => {
+      previewImg!.dispatchEvent(
+        new MouseEvent('pointerdown', { bubbles: true, clientX: 200, clientY: 200, button: 0 })
+      );
+      previewImg!.dispatchEvent(
+        new MouseEvent('pointermove', { bubbles: true, clientX: 280, clientY: 140 })
+      );
+      previewImg!.dispatchEvent(
+        new MouseEvent('pointerup', { bubbles: true, clientX: 280, clientY: 140 })
+      );
+      // Browser fires click after pointerup; drag must NOT zoom back out
+      previewImg!.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    });
+
+    expect(previewImg!.style.transform).toMatch(/translate3d\(80px,\s*-60px,\s*0(px)?\)/);
+    expect(previewImg!.style.transform).toContain('scale(2)');
+
+    // Clicking without dragging zooms back out and resets pan
+    act(() => {
+      previewImg!.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    });
+    expect(previewImg!.style.transform).toMatch(/translate3d\(0(px)?,\s*0(px)?,\s*0(px)?\)/);
+    expect(previewImg!.style.transform).toContain('scale(1)');
+  });
 });

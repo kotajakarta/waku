@@ -10,6 +10,8 @@ import {
   type DragEvent,
   type KeyboardEvent,
   type MouseEvent,
+  type PointerEvent,
+  type WheelEvent,
 } from 'react';
 import {
   Send,
@@ -52,6 +54,8 @@ import {
   Pencil,
   AlertCircle,
   RotateCcw,
+  PhoneIncoming,
+  PhoneOutgoing,
 } from 'lucide-react';
 import type {
   ChatItem,
@@ -69,6 +73,7 @@ import {
   formatJidLabel,
   formatMessageTime,
   getSenderColor,
+  isCallMediaType,
 } from '../lib/api';
 import { renderWhatsAppText } from '../lib/whatsappFormat';
 import { isRetryableSendError, type OutboxItem } from '../lib/outbox';
@@ -215,7 +220,116 @@ export function ChatWindow({
     downloadSrc: string;
     filename?: string;
   } | null>(null);
-  const [lightboxZoomed, setLightboxZoomed] = useState(false);
+  const [lightboxZoom, setLightboxZoom] = useState(1);
+  const [lightboxPan, setLightboxPan] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
+  const [isPanningLightbox, setIsPanningLightbox] = useState(false);
+  const lightboxViewportRef = useRef<HTMLDivElement | null>(null);
+  const lightboxImgRef = useRef<HTMLImageElement | null>(null);
+  const panStartRef = useRef<{
+    pointerId: number;
+    startX: number;
+    startY: number;
+    originX: number;
+    originY: number;
+  } | null>(null);
+  const panMovedRef = useRef(false);
+
+  const clampLightboxPan = useCallback(
+    (nextX: number, nextY: number, zoom: number): { x: number; y: number } => {
+      if (zoom <= 1) return { x: 0, y: 0 };
+      const viewport = lightboxViewportRef.current;
+      const img = lightboxImgRef.current;
+      if (!viewport || !img) return { x: nextX, y: nextY };
+      const vw = viewport.clientWidth;
+      const vh = viewport.clientHeight;
+      const iw = img.offsetWidth;
+      const ih = img.offsetHeight;
+      if (vw <= 0 || vh <= 0 || iw <= 0 || ih <= 0) {
+        return { x: nextX, y: nextY };
+      }
+      const maxX = Math.max(0, (iw * zoom - vw) / 2);
+      const maxY = Math.max(0, (ih * zoom - vh) / 2);
+      return {
+        x: Math.min(maxX, Math.max(-maxX, nextX)),
+        y: Math.min(maxY, Math.max(-maxY, nextY)),
+      };
+    },
+    []
+  );
+
+  const resetLightboxTransform = useCallback((): void => {
+    setLightboxZoom(1);
+    setLightboxPan({ x: 0, y: 0 });
+    setIsPanningLightbox(false);
+    panStartRef.current = null;
+    panMovedRef.current = false;
+  }, []);
+
+  const updateLightboxZoom = useCallback(
+    (nextZoom: number): void => {
+      const clamped = Math.min(4, Math.max(1, Number(nextZoom.toFixed(2))));
+      setLightboxZoom(clamped);
+      if (clamped <= 1) {
+        setLightboxPan({ x: 0, y: 0 });
+        setIsPanningLightbox(false);
+        panStartRef.current = null;
+      } else {
+        setLightboxPan((prev) => clampLightboxPan(prev.x, prev.y, clamped));
+      }
+    },
+    [clampLightboxPan]
+  );
+
+  const handleLightboxPointerDown = useCallback(
+    (e: PointerEvent<HTMLImageElement>): void => {
+      if (lightboxZoom <= 1) return;
+      if (e.button !== 0 && e.pointerType !== 'touch') return;
+      e.preventDefault();
+      e.stopPropagation();
+      panStartRef.current = {
+        pointerId: e.pointerId,
+        startX: e.clientX,
+        startY: e.clientY,
+        originX: lightboxPan.x,
+        originY: lightboxPan.y,
+      };
+      panMovedRef.current = false;
+      setIsPanningLightbox(true);
+      e.currentTarget.setPointerCapture?.(e.pointerId);
+    },
+    [lightboxPan.x, lightboxPan.y, lightboxZoom]
+  );
+
+  const handleLightboxPointerMove = useCallback(
+    (e: PointerEvent<HTMLImageElement>): void => {
+      const start = panStartRef.current;
+      if (!start || start.pointerId !== e.pointerId) return;
+      const dx = e.clientX - start.startX;
+      const dy = e.clientY - start.startY;
+      if (Math.hypot(dx, dy) > 4) {
+        panMovedRef.current = true;
+      }
+      setLightboxPan(clampLightboxPan(start.originX + dx, start.originY + dy, lightboxZoom));
+    },
+    [clampLightboxPan, lightboxZoom]
+  );
+
+  const handleLightboxPointerEnd = useCallback((e: PointerEvent<HTMLImageElement>): void => {
+    if (panStartRef.current?.pointerId === e.pointerId) {
+      e.currentTarget.releasePointerCapture?.(e.pointerId);
+      panStartRef.current = null;
+      setIsPanningLightbox(false);
+    }
+  }, []);
+
+  const handleLightboxWheel = useCallback(
+    (e: WheelEvent<HTMLDivElement>): void => {
+      e.preventDefault();
+      const delta = e.deltaY < 0 ? 0.5 : -0.5;
+      updateLightboxZoom(lightboxZoom + delta);
+    },
+    [lightboxZoom, updateLightboxZoom]
+  );
   const [activeReactionMsgId, setActiveReactionMsgId] = useState<string | null>(null);
   const [msgContextMenu, setMsgContextMenu] = useState<{
     msg: MessageItem;
@@ -691,7 +805,7 @@ export function ChatWindow({
       }
       if (e.key === 'Escape') {
         if (lightboxMedia) {
-          setLightboxZoomed(false);
+          resetLightboxTransform();
           setLightboxMedia(null);
           return;
         }
@@ -712,7 +826,7 @@ export function ChatWindow({
     };
     window.addEventListener('keydown', onShortcut);
     return () => window.removeEventListener('keydown', onShortcut);
-  }, [chat, lightboxMedia, searchOpen, editingMsg, replyTo]);
+  }, [chat, lightboxMedia, resetLightboxTransform, searchOpen, editingMsg, replyTo]);
 
   if (!activeDevice || !chat) {
     return (
@@ -1678,7 +1792,8 @@ export function ChatWindow({
             const senderLabel = msg.sender_display_name || msg.sender_jid?.replace(/@.+$/, '') || '';
             const agent = senderMap[msg.id];
             const mediaType = (msg.media_type || '').toLowerCase();
-            const hasMedia = Boolean(mediaType || msg.url);
+            const isCall = isCallMediaType(msg.media_type);
+            const hasMedia = !isCall && Boolean(mediaType || msg.url);
             const targetChatJid = msg.chat_jid || chat.jid;
             const mediaSrc = hasMedia
               ? buildMessageMediaUrl(activeDevice.gowaDeviceId, msg.id, targetChatJid, {
@@ -1876,17 +1991,72 @@ export function ChatWindow({
                         </button>
                       )}
 
+                      {/* Call Message Card */}
+                      {isCall && (() => {
+                        const isVideoCall = mediaType.includes('video');
+                        const defaultLabel = isOut
+                          ? isVideoCall
+                            ? 'Panggilan video keluar'
+                            : 'Panggilan keluar'
+                          : isVideoCall
+                            ? 'Panggilan video masuk'
+                            : 'Panggilan masuk';
+                        const trimmedContent = (msg.content || '').trim();
+                        const showSubtitle =
+                          trimmedContent.length > 0 &&
+                          trimmedContent.toLowerCase() !== defaultLabel.toLowerCase();
+                        return (
+                          <div
+                            data-testid="call-message-card"
+                            className={`flex items-center gap-2.5 px-3 py-2 rounded-md mb-1 border ${
+                              isOut
+                                ? 'bg-white/10 border-white/15 text-white'
+                                : 'bg-[var(--bg-subtle)] border-[var(--border-default)] text-[var(--text-primary)]'
+                            }`}
+                          >
+                            <div
+                              className={`h-8 w-8 rounded-full flex items-center justify-center shrink-0 ${
+                                isOut
+                                  ? 'bg-white/15 text-emerald-200'
+                                  : 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+                              }`}
+                            >
+                              {isOut ? (
+                                <PhoneOutgoing className="h-4 w-4" aria-label="Panggilan keluar" />
+                              ) : (
+                                <PhoneIncoming className="h-4 w-4" aria-label="Panggilan masuk" />
+                              )}
+                            </div>
+                            <div className="min-w-0 flex-1">
+                              <div className="text-xs font-semibold truncate">{defaultLabel}</div>
+                              {showSubtitle && (
+                                <div
+                                  className={`text-[11px] truncate ${
+                                    isOut
+                                      ? 'text-[var(--bubble-out-muted)]'
+                                      : 'text-[var(--text-muted)]'
+                                  }`}
+                                >
+                                  {trimmedContent}
+                                </div>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })()}
+
                       {/* Media Rendering */}
                       {mediaSrc && mediaType.includes('once') && (
                         <button
                           type="button"
-                          onClick={() =>
+                          onClick={() => {
+                            resetLightboxTransform();
                             setLightboxMedia({
                               src: mediaSrc,
                               downloadSrc,
                               filename: msg.filename || 'view-once.jpg',
-                            })
-                          }
+                            });
+                          }}
                           className={`flex items-center gap-2.5 px-3 py-2 rounded-md mb-1.5 text-xs font-medium border transition cursor-pointer ${
                             isOut
                               ? 'bg-white/10 hover:bg-white/20 border-white/20 text-white'
@@ -1912,7 +2082,7 @@ export function ChatWindow({
                             onClick={(e) => {
                               if (selectMode) return;
                               e.stopPropagation();
-                              setLightboxZoomed(false);
+                              resetLightboxTransform();
                               setLightboxMedia({
                                 messageId: msg.id,
                                 src: mediaSrc,
@@ -1993,7 +2163,7 @@ export function ChatWindow({
                         )}
 
                       {/* Formatted WhatsApp Text Content */}
-                      {msg.content && (
+                      {!isCall && msg.content && (
                         <div className="whitespace-pre-wrap">
                           {renderWhatsAppText(msg.content, isOut)}
                         </div>
@@ -2807,45 +2977,66 @@ export function ChatWindow({
         return (
           <div
             onClick={() => {
-              setLightboxZoomed(false);
+              resetLightboxTransform();
               setLightboxMedia(null);
             }}
             onKeyDown={(e) => {
               if (e.key === 'ArrowLeft' && canPrev) {
                 e.preventDefault();
-                setLightboxZoomed(false);
+                resetLightboxTransform();
                 setLightboxMedia(galleryItems[currentIdx - 1]!);
               } else if (e.key === 'ArrowRight' && canNext) {
                 e.preventDefault();
-                setLightboxZoomed(false);
+                resetLightboxTransform();
                 setLightboxMedia(galleryItems[currentIdx + 1]!);
               } else if (e.key === 'Escape') {
-                setLightboxZoomed(false);
+                resetLightboxTransform();
                 setLightboxMedia(null);
               }
             }}
             tabIndex={0}
-            className="fixed inset-0 z-50 bg-slate-950/90 flex flex-col items-center justify-center p-6 gap-4 outline-none"
+            className="fixed inset-0 z-50 bg-slate-950/90 flex flex-col items-center justify-center p-6 pt-16 gap-4 outline-none"
           >
             {/* Top Toolbar */}
             <div
               onClick={(e) => e.stopPropagation()}
-              className="absolute top-4 inset-x-6 flex items-center justify-between text-white"
+              className="absolute top-4 inset-x-6 z-20 flex items-center justify-between text-white"
             >
-              <div className="text-xs font-medium text-white/80 truncate max-w-[50vw]">
+              <div className="text-xs font-medium text-white/80 truncate max-w-[45vw]">
                 {currentIdx >= 0 && galleryItems.length > 1
                   ? `${currentIdx + 1} / ${galleryItems.length} · `
                   : ''}
                 {lightboxMedia.filename || 'Media'}
+                {lightboxZoom > 1 ? ' · Seret untuk geser' : ''}
               </div>
               <div className="flex items-center gap-2">
                 <button
                   type="button"
-                  onClick={() => setLightboxZoomed((z) => !z)}
-                  title={lightboxZoomed ? 'Perkecil' : 'Perbesar'}
-                  className="p-2 rounded-md bg-white/10 hover:bg-white/20 text-white cursor-pointer"
+                  disabled={lightboxZoom <= 1}
+                  onClick={() => updateLightboxZoom(lightboxZoom - 0.5)}
+                  title="Perkecil"
+                  aria-label="Perkecil gambar"
+                  className="p-2 rounded-md bg-white/10 hover:bg-white/20 disabled:opacity-40 text-white cursor-pointer disabled:cursor-not-allowed"
                 >
-                  {lightboxZoomed ? <ZoomOut className="h-4 w-4" /> : <ZoomIn className="h-4 w-4" />}
+                  <ZoomOut className="h-4 w-4" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => resetLightboxTransform()}
+                  title="Reset zoom"
+                  className="px-2 py-1.5 rounded-md bg-white/10 hover:bg-white/20 text-white text-xs font-medium tabular-nums cursor-pointer min-w-[3.25rem]"
+                >
+                  {Math.round(lightboxZoom * 100)}%
+                </button>
+                <button
+                  type="button"
+                  disabled={lightboxZoom >= 4}
+                  onClick={() => updateLightboxZoom(lightboxZoom + 0.5)}
+                  title="Perbesar"
+                  aria-label="Perbesar gambar"
+                  className="p-2 rounded-md bg-white/10 hover:bg-white/20 disabled:opacity-40 text-white cursor-pointer disabled:cursor-not-allowed"
+                >
+                  <ZoomIn className="h-4 w-4" />
                 </button>
                 <a
                   href={lightboxMedia.downloadSrc}
@@ -2858,7 +3049,7 @@ export function ChatWindow({
                 <button
                   type="button"
                   onClick={() => {
-                    setLightboxZoomed(false);
+                    resetLightboxTransform();
                     setLightboxMedia(null);
                   }}
                   aria-label="Tutup pratinjau"
@@ -2875,27 +3066,51 @@ export function ChatWindow({
                 aria-label="Media sebelumnya"
                 onClick={(e) => {
                   e.stopPropagation();
-                  setLightboxZoomed(false);
+                  resetLightboxTransform();
                   setLightboxMedia(galleryItems[currentIdx - 1]!);
                 }}
-                className="absolute left-4 top-1/2 -translate-y-1/2 p-2.5 rounded-full bg-white/15 hover:bg-white/25 text-white cursor-pointer transition"
+                className="absolute left-4 top-1/2 -translate-y-1/2 z-20 p-2.5 rounded-full bg-white/15 hover:bg-white/25 text-white cursor-pointer transition"
               >
                 <ChevronLeft className="h-6 w-6" />
               </button>
             )}
 
             <div
+              ref={lightboxViewportRef}
               onClick={(e) => e.stopPropagation()}
-              className="overflow-auto max-h-[80vh] max-w-[88vw] flex items-center justify-center"
+              onWheel={handleLightboxWheel}
+              className="w-full h-full flex-1 overflow-hidden flex items-center justify-center touch-none select-none"
             >
               <img
+                ref={lightboxImgRef}
+                data-testid="lightbox-image"
                 src={lightboxMedia.src}
                 alt={lightboxMedia.filename || 'preview'}
-                onClick={() => setLightboxZoomed((z) => !z)}
-                className={`rounded-lg object-contain transition-transform duration-200 ${
-                  lightboxZoomed
-                    ? 'scale-150 cursor-zoom-out'
-                    : 'max-h-[78vh] max-w-[86vw] cursor-zoom-in'
+                draggable={false}
+                onPointerDown={handleLightboxPointerDown}
+                onPointerMove={handleLightboxPointerMove}
+                onPointerUp={handleLightboxPointerEnd}
+                onPointerCancel={handleLightboxPointerEnd}
+                onClick={() => {
+                  if (panMovedRef.current) {
+                    panMovedRef.current = false;
+                    return;
+                  }
+                  if (lightboxZoom <= 1) {
+                    updateLightboxZoom(2);
+                  } else {
+                    resetLightboxTransform();
+                  }
+                }}
+                style={{
+                  transform: `translate3d(${lightboxPan.x}px, ${lightboxPan.y}px, 0) scale(${lightboxZoom})`,
+                }}
+                className={`max-h-[82vh] max-w-[88vw] rounded-lg object-contain select-none ${
+                  isPanningLightbox
+                    ? 'transition-none cursor-grabbing'
+                    : `transition-transform duration-200 ${
+                        lightboxZoom > 1 ? 'cursor-grab' : 'cursor-zoom-in'
+                      }`
                 }`}
               />
             </div>
@@ -2906,10 +3121,10 @@ export function ChatWindow({
                 aria-label="Media berikutnya"
                 onClick={(e) => {
                   e.stopPropagation();
-                  setLightboxZoomed(false);
+                  resetLightboxTransform();
                   setLightboxMedia(galleryItems[currentIdx + 1]!);
                 }}
-                className="absolute right-4 top-1/2 -translate-y-1/2 p-2.5 rounded-full bg-white/15 hover:bg-white/25 text-white cursor-pointer transition"
+                className="absolute right-4 top-1/2 -translate-y-1/2 z-20 p-2.5 rounded-full bg-white/15 hover:bg-white/25 text-white cursor-pointer transition"
               >
                 <ChevronRight className="h-6 w-6" />
               </button>

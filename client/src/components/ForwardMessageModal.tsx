@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import { Check, Forward, Loader2, Search, Send, Users, X } from 'lucide-react';
 import type { ChatItem, MessageItem } from '../types/wa';
-import { api, buildMessageMediaUrl, formatJidLabel } from '../lib/api';
+import { api, buildMessageMediaUrl, formatJidLabel, isCallMediaType } from '../lib/api';
 import { Avatar } from './Avatar';
 
 interface ForwardMessageModalProps {
@@ -50,7 +50,7 @@ export function ForwardMessageModal({
 
       for (const msg of messages) {
         const mediaType = (msg.media_type || '').toLowerCase();
-        const hasMedia = Boolean(mediaType || msg.url);
+        const hasMedia = !isCallMediaType(msg.media_type) && Boolean(mediaType || msg.url);
         if (hasMedia && !mediaFileCache.has(msg.id)) {
           const url = buildMessageMediaUrl(deviceId, msg.id, msg.chat_jid, {
             filename: msg.filename,

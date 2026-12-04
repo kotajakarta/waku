@@ -35,6 +35,7 @@ import {
   buildMessageMediaUrl,
   formatChatTime,
   formatJidLabel,
+  isCallMediaType,
   isSameWhatsAppUser,
 } from '../lib/api';
 import { Avatar, invalidateAvatarCache } from './Avatar';
@@ -243,7 +244,7 @@ export function ContactInspector({
 
   const sharedMedia = useMemo(() => {
     return messages
-      .filter((m) => Boolean(m.media_type || m.url))
+      .filter((m) => !isCallMediaType(m.media_type) && Boolean(m.media_type || m.url))
       .slice(-12)
       .reverse();
   }, [messages]);

@@ -1098,6 +1098,11 @@ const SENDER_COLORS = [
   '#ff8a65',
 ];
 
+export function isCallMediaType(mediaType: string | null | undefined): boolean {
+  const normalized = (mediaType || '').trim().toLowerCase();
+  return normalized === 'call' || /(^|[_-])call([_-]|$)/.test(normalized);
+}
+
 export function getSenderColor(seed: string): string {
   let hash = 0;
   for (let i = 0; i < seed.length; i++) {
