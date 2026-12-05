@@ -935,17 +935,30 @@ export function createWaRouter(
         res.status(400).json({ error: 'phone and audio are required' });
         return;
       }
-      const mime = (req.file.mimetype || '').toLowerCase();
-      if (!mime.startsWith('audio/') && mime !== 'video/webm') {
+      const rawMime = (req.file.mimetype || '').toLowerCase();
+      const baseMime = rawMime.split(';')[0]?.trim() || '';
+      if (!baseMime.startsWith('audio/') && baseMime !== 'video/webm') {
         res.status(400).json({ error: 'Uploaded file must be an audio recording' });
         return;
       }
+      if (!req.file.buffer || req.file.buffer.length === 0) {
+        res.status(400).json({ error: 'Audio recording is empty' });
+        return;
+      }
+
+      const ptt = req.body.ptt === 'false' || req.body.ptt === false ? false : true;
+      const replyMessageId =
+        typeof req.body.reply_message_id === 'string' && req.body.reply_message_id.trim()
+          ? req.body.reply_message_id.trim()
+          : undefined;
 
       const results = (await gowa.sendAudio(req.deviceAccess!.gowaDeviceId, {
         phone,
         file: req.file.buffer,
         filename: req.file.originalname || 'voice-note.ogg',
-        mimetype: req.file.mimetype || 'audio/ogg',
+        mimetype: baseMime === 'video/webm' ? 'audio/webm' : baseMime || 'audio/ogg',
+        ptt,
+        replyMessageId,
       })) as Record<string, unknown>;
 
       const gowaMessageId =

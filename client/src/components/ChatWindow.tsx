@@ -56,6 +56,9 @@ import {
   RotateCcw,
   PhoneIncoming,
   PhoneOutgoing,
+  Pause,
+  Play,
+  Square,
 } from 'lucide-react';
 import type {
   ChatItem,
@@ -78,6 +81,12 @@ import {
 import { renderWhatsAppText } from '../lib/whatsappFormat';
 import { isRetryableSendError, type OutboxItem } from '../lib/outbox';
 import { buildMediaCacheKey } from '../lib/mediaCache';
+import {
+  extractWaveformPeaks,
+  fallbackWaveformBars,
+  formatAudioDuration,
+  normalizeVoiceNoteBlob,
+} from '../lib/audioUtils';
 import { Avatar } from './Avatar';
 import { CachedAudioPlayer } from './CachedAudioPlayer';
 import { CachedImage } from './CachedImage';
@@ -196,10 +205,31 @@ export function ChatWindow({
   const [groupParticipants, setGroupParticipants] = useState<GroupParticipantItem[]>([]);
   const [mentionQuery, setMentionQuery] = useState<string | null>(null);
   const [isRecording, setIsRecording] = useState(false);
+  const [recordingPaused, setRecordingPaused] = useState(false);
   const [recordingSec, setRecordingSec] = useState(0);
+  const [recordingLevels, setRecordingLevels] = useState<number[]>(() =>
+    Array.from({ length: 24 }, () => 0.18)
+  );
+  const [voiceDraft, setVoiceDraft] = useState<{
+    blob: Blob;
+    ext: string;
+    url: string;
+    durationSec: number;
+    bars: number[];
+  } | null>(null);
+  const [voiceDraftPlaying, setVoiceDraftPlaying] = useState(false);
+  const [voiceDraftCurrentTime, setVoiceDraftCurrentTime] = useState(0);
+  const voiceDraftRef = useRef<typeof voiceDraft>(null);
+  voiceDraftRef.current = voiceDraft;
+  const voiceDraftAudioRef = useRef<HTMLAudioElement | null>(null);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const audioChunksRef = useRef<Blob[]>([]);
   const recordingTimerRef = useRef<number | null>(null);
+  const recordingAnalyserRef = useRef<AnalyserNode | null>(null);
+  const recordingAudioCtxRef = useRef<AudioContext | null>(null);
+  const recordingRafRef = useRef<number | null>(null);
+  const recordingPausedRef = useRef(false);
+  recordingPausedRef.current = recordingPaused;
   const videoInputRef = useRef<HTMLInputElement | null>(null);
   const [showEmoji, setShowEmoji] = useState(false);
   const [showAttachMenu, setShowAttachMenu] = useState(false);
@@ -536,6 +566,8 @@ export function ChatWindow({
 
     revokeAllPendingFiles(pendingFilesRef.current);
     setPendingFiles([]);
+    handleCancelRecording();
+    clearVoiceDraft();
     setCaption('');
     setReplyTo(null);
     setSearchOpen(false);
@@ -1051,11 +1083,33 @@ export function ChatWindow({
     setShowAttachMenu(false);
   }
 
+  function clearVoiceDraft(): void {
+    const existing = voiceDraftRef.current;
+    if (existing?.url) {
+      URL.revokeObjectURL(existing.url);
+    }
+    if (voiceDraftAudioRef.current) {
+      voiceDraftAudioRef.current.pause();
+    }
+    setVoiceDraft(null);
+    setVoiceDraftPlaying(false);
+    setVoiceDraftCurrentTime(0);
+  }
+
   function cleanupRecording(): void {
     if (recordingTimerRef.current !== null) {
       window.clearInterval(recordingTimerRef.current);
       recordingTimerRef.current = null;
     }
+    if (recordingRafRef.current !== null) {
+      window.cancelAnimationFrame(recordingRafRef.current);
+      recordingRafRef.current = null;
+    }
+    if (recordingAudioCtxRef.current) {
+      void recordingAudioCtxRef.current.close().catch(() => undefined);
+      recordingAudioCtxRef.current = null;
+    }
+    recordingAnalyserRef.current = null;
     const rec = mediaRecorderRef.current;
     if (rec) {
       try {
@@ -1067,7 +1121,9 @@ export function ChatWindow({
     }
     audioChunksRef.current = [];
     setIsRecording(false);
+    setRecordingPaused(false);
     setRecordingSec(0);
+    setRecordingLevels(Array.from({ length: 24 }, () => 0.18));
   }
 
   async function handleStartRecording(): Promise<void> {
@@ -1076,14 +1132,23 @@ export function ChatWindow({
       setErrorMsg('Browser ini tidak mendukung perekaman audio (Voice Note).');
       return;
     }
+    clearVoiceDraft();
     setErrorMsg('');
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+        },
+      });
       const preferredMime = MediaRecorder.isTypeSupported('audio/ogg;codecs=opus')
         ? 'audio/ogg;codecs=opus'
         : MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
           ? 'audio/webm;codecs=opus'
-          : '';
+          : MediaRecorder.isTypeSupported('audio/webm')
+            ? 'audio/webm'
+            : '';
       const recorder = preferredMime
         ? new MediaRecorder(stream, { mimeType: preferredMime })
         : new MediaRecorder(stream);
@@ -1093,14 +1158,75 @@ export function ChatWindow({
         if (ev.data.size > 0) audioChunksRef.current.push(ev.data);
       };
       mediaRecorderRef.current = recorder;
-      recorder.start();
+      recorder.start(200);
       setIsRecording(true);
+      setRecordingPaused(false);
       setRecordingSec(0);
+      setRecordingLevels(Array.from({ length: 24 }, () => 0.18));
+
+      void api.sendChatPresence(activeDevice.gowaDeviceId, chat.jid, 'start').catch(() => undefined);
+
+      // Live audio waveform analyser (best-effort)
+      try {
+        const AudioCtxCtor =
+          window.AudioContext ||
+          (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+        if (AudioCtxCtor) {
+          const ctx = new AudioCtxCtor();
+          const source = ctx.createMediaStreamSource(stream);
+          const analyser = ctx.createAnalyser();
+          analyser.fftSize = 64;
+          source.connect(analyser);
+          recordingAudioCtxRef.current = ctx;
+          recordingAnalyserRef.current = analyser;
+
+          const dataArray = new Uint8Array(analyser.frequencyBinCount);
+          let lastSample = 0;
+          const sampleLevel = (ts: number): void => {
+            if (!recordingAnalyserRef.current) return;
+            if (!recordingPausedRef.current && ts - lastSample >= 85) {
+              lastSample = ts;
+              recordingAnalyserRef.current.getByteTimeDomainData(dataArray);
+              let sumSq = 0;
+              for (let i = 0; i < dataArray.length; i += 1) {
+                const centered = (dataArray[i]! - 128) / 128;
+                sumSq += centered * centered;
+              }
+              const rms = Math.sqrt(sumSq / dataArray.length);
+              const level = Math.max(0.16, Math.min(1, rms * 3.8));
+              setRecordingLevels((prev) => [...prev.slice(1), level]);
+            }
+            recordingRafRef.current = window.requestAnimationFrame(sampleLevel);
+          };
+          recordingRafRef.current = window.requestAnimationFrame(sampleLevel);
+        }
+      } catch {
+        // Analyser is purely visual; ignore if unsupported
+      }
+
       recordingTimerRef.current = window.setInterval(() => {
-        setRecordingSec((s) => s + 1);
+        if (!recordingPausedRef.current) {
+          setRecordingSec((s) => s + 1);
+        }
       }, 1000);
     } catch {
       setErrorMsg('Izin mikrofon ditolak atau mikrofon tidak tersedia.');
+    }
+  }
+
+  function handleTogglePauseRecording(): void {
+    const rec = mediaRecorderRef.current;
+    if (!rec) return;
+    try {
+      if (rec.state === 'recording' && typeof rec.pause === 'function') {
+        rec.pause();
+        setRecordingPaused(true);
+      } else if (rec.state === 'paused' && typeof rec.resume === 'function') {
+        rec.resume();
+        setRecordingPaused(false);
+      }
+    } catch {
+      // ignore unsupported pause/resume
     }
   }
 
@@ -1114,39 +1240,122 @@ export function ChatWindow({
         // ignore
       }
     }
+    if (activeDevice && chat && isRecording) {
+      void api.sendChatPresence(activeDevice.gowaDeviceId, chat.jid, 'stop').catch(() => undefined);
+    }
     cleanupRecording();
   }
 
-  function handleSendRecording(): void {
+  function finalizeRecording(onReady: (rawBlob: Blob, fallbackSec: number) => void): void {
     const rec = mediaRecorderRef.current;
-    if (!rec || !activeDevice || !chat) {
+    if (!rec) {
+      cleanupRecording();
+      return;
+    }
+    const elapsedSec = recordingSec;
+    rec.onstop = () => {
+      const mime = rec.mimeType || 'audio/ogg';
+      const blob = new Blob(audioChunksRef.current, { type: mime });
+      cleanupRecording();
+      if (blob.size < 200) return;
+      onReady(blob, elapsedSec);
+    };
+    if (rec.state !== 'inactive') {
+      try {
+        rec.requestData();
+      } catch {
+        // ignore
+      }
+      rec.stop();
+    } else {
+      cleanupRecording();
+    }
+  }
+
+  async function sendNormalizedVoiceBlob(
+    deviceId: string,
+    chatJid: string,
+    rawBlob: Blob,
+    preNormalized?: { blob: Blob; ext: string }
+  ): Promise<void> {
+    setSending(true);
+    setErrorMsg('');
+    const replyMessageId = replyTo?.id;
+    try {
+      const prepared = preNormalized ?? (await normalizeVoiceNoteBlob(rawBlob));
+      await api.sendAudio(
+        deviceId,
+        chatJid,
+        prepared.blob,
+        `voice-note-${Date.now()}.${prepared.ext}`,
+        undefined,
+        { ptt: true, replyMessageId }
+      );
+      setReplyTo(null);
+      clearVoiceDraft();
+      onMessageSent();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Gagal mengirim pesan suara');
+    } finally {
+      setSending(false);
+      void api.sendChatPresence(deviceId, chatJid, 'stop').catch(() => undefined);
+    }
+  }
+
+  function handleStopToPreviewRecording(): void {
+    if (!activeDevice || !chat) {
       cleanupRecording();
       return;
     }
     const deviceId = activeDevice.gowaDeviceId;
     const chatJid = chat.jid;
-    rec.onstop = () => {
-      const mime = rec.mimeType || 'audio/ogg';
-      const ext = mime.includes('webm') ? 'webm' : 'ogg';
-      const blob = new Blob(audioChunksRef.current, { type: mime });
-      cleanupRecording();
-      if (blob.size < 200) return;
-      setSending(true);
-      setErrorMsg('');
-      void api
-        .sendAudio(deviceId, chatJid, blob, `voice-note-${Date.now()}.${ext}`)
-        .then(() => {
-          onMessageSent();
-        })
-        .catch((err) => {
-          setErrorMsg(err instanceof Error ? err.message : 'Gagal mengirim pesan suara');
-        })
-        .finally(() => {
-          setSending(false);
+    finalizeRecording((rawBlob, elapsedSec) => {
+      void api.sendChatPresence(deviceId, chatJid, 'stop').catch(() => undefined);
+      void (async () => {
+        const normalized = await normalizeVoiceNoteBlob(rawBlob);
+        const extracted = await extractWaveformPeaks(normalized.blob, 28);
+        const url = URL.createObjectURL(normalized.blob);
+        setVoiceDraft({
+          blob: normalized.blob,
+          ext: normalized.ext,
+          url,
+          durationSec:
+            extracted?.durationSec ?? normalized.durationSec ?? Math.max(1, elapsedSec),
+          bars: extracted?.bars ?? fallbackWaveformBars(`draft-${Date.now()}`, 28),
         });
-    };
-    if (rec.state !== 'inactive') {
-      rec.stop();
+        setVoiceDraftCurrentTime(0);
+        setVoiceDraftPlaying(false);
+      })();
+    });
+  }
+
+  function handleSendRecording(): void {
+    if (!activeDevice || !chat) {
+      cleanupRecording();
+      return;
+    }
+    const deviceId = activeDevice.gowaDeviceId;
+    const chatJid = chat.jid;
+    finalizeRecording((rawBlob) => {
+      void sendNormalizedVoiceBlob(deviceId, chatJid, rawBlob);
+    });
+  }
+
+  function handleSendVoiceDraft(): void {
+    if (!activeDevice || !chat || !voiceDraft || sending) return;
+    void sendNormalizedVoiceBlob(activeDevice.gowaDeviceId, chat.jid, voiceDraft.blob, {
+      blob: voiceDraft.blob,
+      ext: voiceDraft.ext,
+    });
+  }
+
+  function handleToggleVoiceDraftPlay(): void {
+    const audio = voiceDraftAudioRef.current;
+    if (!audio) return;
+    if (voiceDraftPlaying) {
+      audio.pause();
+    } else {
+      void audio.play().catch(() => setVoiceDraftPlaying(false));
     }
   }
 
@@ -2112,7 +2321,7 @@ export function ChatWindow({
                       <div
                         data-testid="media-image-bubble"
                         onContextMenu={(e) => handleMessageContextMenu(e, msg, downloadSrc)}
-                        className={`overflow-hidden rounded-2xl w-fit min-w-[200px] max-w-[340px] sm:max-w-[380px] text-[13.8px] leading-[1.45] break-words ${
+                        className={`overflow-hidden rounded-2xl w-[300px] sm:w-[340px] max-w-full text-[13.8px] leading-[1.45] break-words ${
                           isOut
                             ? 'bg-[var(--bubble-out)] text-[var(--bubble-out-fg)] shadow-xs'
                             : 'bg-[var(--bubble-in)] text-[var(--text-primary)] border border-[var(--bubble-in-border)]'
@@ -2162,7 +2371,7 @@ export function ChatWindow({
                           </div>
                         )}
 
-                        <div className="relative bg-black/15">
+                        <div className="relative w-full">
                           <CachedImage
                             cacheKey={buildMediaCacheKey(
                               currentUserId,
@@ -2182,8 +2391,8 @@ export function ChatWindow({
                                 filename: msg.filename,
                               });
                             }}
-                            skeletonClassName="w-[300px] sm:w-[340px] max-w-full h-64 bg-black/15 animate-pulse"
-                            className="block w-full max-w-[340px] sm:max-w-[380px] max-h-[460px] h-auto object-contain cursor-pointer"
+                            skeletonClassName="w-full h-64 bg-black/15 animate-pulse"
+                            className="block w-full h-auto max-h-[460px] object-cover cursor-pointer"
                           />
                           {!hasCaption && (
                             <div
@@ -2906,25 +3115,168 @@ export function ChatWindow({
                 </div>
 
                 {isRecording ? (
-                  <div className="flex items-center gap-2">
-                    <span className="inline-flex items-center gap-1.5 text-xs font-medium text-rose-500 tabular-nums">
-                      <span className="h-2 w-2 rounded-full bg-rose-500 animate-pulse" />
-                      {Math.floor(recordingSec / 60)}:{String(recordingSec % 60).padStart(2, '0')}
-                    </span>
+                  <div
+                    data-testid="voice-recording-bar"
+                    className="flex items-center gap-2 flex-1 justify-end min-w-0"
+                  >
                     <button
                       type="button"
                       onClick={handleCancelRecording}
-                      className="px-2.5 py-1.5 rounded-md border border-[var(--border-default)] hover:bg-rose-500/10 text-rose-600 dark:text-rose-400 text-xs font-medium cursor-pointer"
+                      title="Hapus rekaman"
+                      aria-label="Hapus rekaman"
+                      className="p-1.5 rounded-full hover:bg-rose-500/15 text-rose-500 transition cursor-pointer shrink-0"
                     >
-                      Batal
+                      <Trash2 className="h-4 w-4" />
                     </button>
+
+                    <div className="flex items-center gap-2 px-3 py-1.5 rounded-full bg-[var(--bg-subtle)] border border-[var(--border-default)] min-w-0 max-w-xs flex-1">
+                      <span
+                        className={`h-2 w-2 rounded-full bg-rose-500 shrink-0 ${
+                          recordingPaused ? 'opacity-40' : 'animate-pulse'
+                        }`}
+                      />
+                      <span className="text-xs font-medium text-rose-500 tabular-nums shrink-0">
+                        {formatAudioDuration(recordingSec)}
+                      </span>
+                      <div
+                        className="flex items-center gap-[2px] h-5 flex-1 overflow-hidden"
+                        aria-hidden="true"
+                      >
+                        {recordingLevels.map((lvl, idx) => (
+                          <span
+                            key={idx}
+                            className="w-[3px] rounded-full bg-[var(--primary)]/80 transition-all duration-75"
+                            style={{ height: `${Math.round(lvl * 100)}%` }}
+                          />
+                        ))}
+                      </div>
+                    </div>
+
                     <button
                       type="button"
-                      onClick={handleSendRecording}
-                      className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-md bg-[var(--primary)] hover:bg-[var(--primary-hover)] text-white text-xs font-medium cursor-pointer"
+                      onClick={handleTogglePauseRecording}
+                      title={recordingPaused ? 'Lanjutkan rekaman' : 'Jeda rekaman'}
+                      aria-label={recordingPaused ? 'Lanjutkan rekaman' : 'Jeda rekaman'}
+                      className="p-1.5 rounded-full border border-[var(--border-default)] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] transition cursor-pointer shrink-0"
                     >
-                      <Send className="h-3.5 w-3.5" />
-                      <span>Kirim Suara</span>
+                      {recordingPaused ? (
+                        <Mic className="h-3.5 w-3.5 text-rose-500" />
+                      ) : (
+                        <Pause className="h-3.5 w-3.5" />
+                      )}
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={handleStopToPreviewRecording}
+                      title="Berhenti & dengar ulang"
+                      aria-label="Berhenti & dengar ulang"
+                      className="p-1.5 rounded-full border border-[var(--border-default)] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] transition cursor-pointer shrink-0"
+                    >
+                      <Square className="h-3.5 w-3.5 fill-current" />
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={sending}
+                      onClick={handleSendRecording}
+                      title="Kirim pesan suara"
+                      aria-label="Kirim pesan suara"
+                      className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-[var(--primary)] hover:bg-[var(--primary-hover)] text-white text-xs font-medium cursor-pointer shrink-0 disabled:opacity-50"
+                    >
+                      {sending ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <Send className="h-3.5 w-3.5" />
+                      )}
+                      <span className="hidden sm:inline">Kirim</span>
+                    </button>
+                  </div>
+                ) : voiceDraft ? (
+                  <div
+                    data-testid="voice-preview-bar"
+                    className="flex items-center gap-2 flex-1 justify-end min-w-0"
+                  >
+                    <audio
+                      ref={voiceDraftAudioRef}
+                      src={voiceDraft.url}
+                      preload="metadata"
+                      onTimeUpdate={(e) => setVoiceDraftCurrentTime(e.currentTarget.currentTime)}
+                      onPlay={() => setVoiceDraftPlaying(true)}
+                      onPause={() => setVoiceDraftPlaying(false)}
+                      onEnded={() => {
+                        setVoiceDraftPlaying(false);
+                        setVoiceDraftCurrentTime(0);
+                      }}
+                    />
+
+                    <button
+                      type="button"
+                      disabled={sending}
+                      onClick={clearVoiceDraft}
+                      title="Hapus pesan suara"
+                      aria-label="Hapus pesan suara"
+                      className="p-1.5 rounded-full hover:bg-rose-500/15 text-rose-500 transition cursor-pointer shrink-0"
+                    >
+                      <Trash2 className="h-4 w-4" />
+                    </button>
+
+                    <div className="flex items-center gap-2 px-2.5 py-1 rounded-full bg-[var(--bg-subtle)] border border-[var(--border-default)] min-w-0 max-w-xs flex-1">
+                      <button
+                        type="button"
+                        onClick={handleToggleVoiceDraftPlay}
+                        aria-label={voiceDraftPlaying ? 'Jeda pratinjau' : 'Putar pratinjau'}
+                        className="h-7 w-7 rounded-full bg-[var(--primary)] hover:bg-[var(--primary-hover)] text-white flex items-center justify-center shrink-0 cursor-pointer"
+                      >
+                        {voiceDraftPlaying ? (
+                          <Pause className="h-3.5 w-3.5 fill-current" />
+                        ) : (
+                          <Play className="h-3.5 w-3.5 fill-current ml-0.5" />
+                        )}
+                      </button>
+
+                      <div className="flex items-center gap-[2px] h-5 flex-1 overflow-hidden">
+                        {voiceDraft.bars.map((bar, idx) => {
+                          const progress =
+                            voiceDraft.durationSec > 0
+                              ? voiceDraftCurrentTime / voiceDraft.durationSec
+                              : 0;
+                          const filled = (idx + 0.5) / voiceDraft.bars.length <= progress;
+                          return (
+                            <span
+                              key={idx}
+                              className={`flex-1 max-w-[4px] rounded-full transition-colors ${
+                                filled ? 'bg-[var(--primary)]' : 'bg-[var(--text-muted)]/35'
+                              }`}
+                              style={{ height: `${Math.round(bar * 100)}%` }}
+                            />
+                          );
+                        })}
+                      </div>
+
+                      <span className="text-[11px] font-medium text-[var(--text-secondary)] tabular-nums shrink-0 pr-1">
+                        {formatAudioDuration(
+                          voiceDraftPlaying || voiceDraftCurrentTime > 0
+                            ? voiceDraftCurrentTime
+                            : voiceDraft.durationSec
+                        )}
+                      </span>
+                    </div>
+
+                    <button
+                      type="button"
+                      disabled={sending}
+                      onClick={handleSendVoiceDraft}
+                      title="Kirim pesan suara"
+                      aria-label="Kirim pesan suara"
+                      className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-[var(--primary)] hover:bg-[var(--primary-hover)] text-white text-xs font-medium cursor-pointer shrink-0 disabled:opacity-50"
+                    >
+                      {sending ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <Send className="h-3.5 w-3.5" />
+                      )}
+                      <span>Kirim</span>
                     </button>
                   </div>
                 ) : !text.trim() && !editingMsg ? (

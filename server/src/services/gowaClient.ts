@@ -63,7 +63,14 @@ export interface GowaClient {
   ): Promise<unknown>;
   sendAudio(
     deviceId: string,
-    payload: { phone: string; file: Buffer; filename: string; mimetype: string }
+    payload: {
+      phone: string;
+      file: Buffer;
+      filename: string;
+      mimetype: string;
+      ptt?: boolean;
+      replyMessageId?: string;
+    }
   ): Promise<unknown>;
   editMessage(
     deviceId: string,
@@ -337,7 +344,12 @@ export function createGowaClient(config: GowaClientConfig): GowaClient {
     async sendAudio(deviceId, payload): Promise<unknown> {
       const form = new FormData();
       form.append('phone', payload.phone);
-      const blob = new Blob([new Uint8Array(payload.file)], { type: payload.mimetype });
+      form.append('ptt', payload.ptt === false ? 'false' : 'true');
+      if (payload.replyMessageId) {
+        form.append('reply_message_id', payload.replyMessageId);
+      }
+      const cleanMime = (payload.mimetype || 'audio/ogg').split(';')[0]?.trim() || 'audio/ogg';
+      const blob = new Blob([new Uint8Array(payload.file)], { type: cleanMime });
       form.append('audio', blob, payload.filename);
       return requestJson('/send/audio', {
         method: 'POST',

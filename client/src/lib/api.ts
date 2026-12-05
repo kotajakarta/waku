@@ -451,14 +451,18 @@ export const api = {
     phone: string,
     file: File | Blob,
     filename = 'voice-note.ogg',
-    onProgress?: (percent: number) => void
+    onProgress?: (percent: number) => void,
+    options?: { ptt?: boolean; replyMessageId?: string }
   ): Promise<{ results: unknown }> {
     const form = new FormData();
     form.append('phone', phone);
+    form.append('ptt', options?.ptt === false ? 'false' : 'true');
+    if (options?.replyMessageId) {
+      form.append('reply_message_id', options.replyMessageId);
+    }
+    const cleanType = (file.type || 'audio/ogg').split(';')[0]?.trim() || 'audio/ogg';
     const audioFile =
-      file instanceof File
-        ? file
-        : new File([file], filename, { type: file.type || 'audio/ogg' });
+      file instanceof File ? file : new File([file], filename, { type: cleanType });
     form.append('audio', audioFile);
     return uploadFormDataWithProgress(
       `/api/wa/${encodeURIComponent(deviceId)}/send/audio`,
