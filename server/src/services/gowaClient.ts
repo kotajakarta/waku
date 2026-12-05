@@ -51,15 +51,36 @@ export interface GowaClient {
   ): Promise<unknown>;
   sendImage(
     deviceId: string,
-    payload: { phone: string; caption?: string; file: Buffer; filename: string; mimetype: string }
+    payload: {
+      phone: string;
+      caption?: string;
+      file: Buffer;
+      filename: string;
+      mimetype: string;
+      replyMessageId?: string;
+    }
   ): Promise<unknown>;
   sendFile(
     deviceId: string,
-    payload: { phone: string; caption?: string; file: Buffer; filename: string; mimetype: string }
+    payload: {
+      phone: string;
+      caption?: string;
+      file: Buffer;
+      filename: string;
+      mimetype: string;
+      replyMessageId?: string;
+    }
   ): Promise<unknown>;
   sendVideo(
     deviceId: string,
-    payload: { phone: string; caption?: string; file: Buffer; filename: string; mimetype: string }
+    payload: {
+      phone: string;
+      caption?: string;
+      file: Buffer;
+      filename: string;
+      mimetype: string;
+      replyMessageId?: string;
+    }
   ): Promise<unknown>;
   sendAudio(
     deviceId: string,
@@ -305,6 +326,7 @@ export function createGowaClient(config: GowaClientConfig): GowaClient {
       const form = new FormData();
       form.append('phone', payload.phone);
       if (payload.caption) form.append('caption', payload.caption);
+      if (payload.replyMessageId) form.append('reply_message_id', payload.replyMessageId);
       const blob = new Blob([new Uint8Array(payload.file)], { type: payload.mimetype });
       form.append('image', blob, payload.filename);
       return requestJson('/send/image', {
@@ -318,6 +340,7 @@ export function createGowaClient(config: GowaClientConfig): GowaClient {
       const form = new FormData();
       form.append('phone', payload.phone);
       if (payload.caption) form.append('caption', payload.caption);
+      if (payload.replyMessageId) form.append('reply_message_id', payload.replyMessageId);
       const blob = new Blob([new Uint8Array(payload.file)], { type: payload.mimetype });
       form.append('file', blob, payload.filename);
       return requestJson('/send/file', {
@@ -331,6 +354,7 @@ export function createGowaClient(config: GowaClientConfig): GowaClient {
       const form = new FormData();
       form.append('phone', payload.phone);
       if (payload.caption) form.append('caption', payload.caption);
+      if (payload.replyMessageId) form.append('reply_message_id', payload.replyMessageId);
       const blob = new Blob([new Uint8Array(payload.file)], { type: payload.mimetype });
       form.append('video', blob, payload.filename);
       return requestJson('/send/video', {

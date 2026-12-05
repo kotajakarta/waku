@@ -397,11 +397,13 @@ export const api = {
     phone: string,
     file: File,
     caption?: string,
-    onProgress?: (percent: number) => void
+    onProgress?: (percent: number) => void,
+    replyMessageId?: string
   ): Promise<{ results: unknown }> {
     const form = new FormData();
     form.append('phone', phone);
     if (caption) form.append('caption', caption);
+    if (replyMessageId) form.append('reply_message_id', replyMessageId);
     form.append('image', file);
     return uploadFormDataWithProgress(
       `/api/wa/${encodeURIComponent(deviceId)}/send/image`,
@@ -415,11 +417,13 @@ export const api = {
     phone: string,
     file: File,
     caption?: string,
-    onProgress?: (percent: number) => void
+    onProgress?: (percent: number) => void,
+    replyMessageId?: string
   ): Promise<{ results: unknown }> {
     const form = new FormData();
     form.append('phone', phone);
     if (caption) form.append('caption', caption);
+    if (replyMessageId) form.append('reply_message_id', replyMessageId);
     form.append('file', file);
     return uploadFormDataWithProgress(
       `/api/wa/${encodeURIComponent(deviceId)}/send/file`,
@@ -433,11 +437,13 @@ export const api = {
     phone: string,
     file: File,
     caption?: string,
-    onProgress?: (percent: number) => void
+    onProgress?: (percent: number) => void,
+    replyMessageId?: string
   ): Promise<{ results: unknown }> {
     const form = new FormData();
     form.append('phone', phone);
     if (caption) form.append('caption', caption);
+    if (replyMessageId) form.append('reply_message_id', replyMessageId);
     form.append('video', file);
     return uploadFormDataWithProgress(
       `/api/wa/${encodeURIComponent(deviceId)}/send/video`,

@@ -109,6 +109,69 @@ function normalizeDisplayName(raw: string): string {
   return trimmed;
 }
 
+function parseContextMetadata(raw: unknown): Record<string, unknown> | null {
+  if (!raw) return null;
+  if (typeof raw === 'object' && !Array.isArray(raw)) {
+    return raw as Record<string, unknown>;
+  }
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!trimmed) return null;
+    try {
+      const parsed: unknown = JSON.parse(trimmed);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        return parsed as Record<string, unknown>;
+      }
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+function extractQuotedMetadata(
+  msg: Record<string, unknown>,
+  nameDirectory: Map<string, string>
+): Record<string, unknown> {
+  const existingQuotedId =
+    typeof msg.quoted_message_id === 'string' ? msg.quoted_message_id.trim() : '';
+  const ctx = parseContextMetadata(msg.context_metadata);
+  if (!existingQuotedId && !ctx) return {};
+
+  const ctxId =
+    (typeof ctx?.replied_to_id === 'string' && ctx.replied_to_id.trim()) ||
+    (typeof ctx?.quoted_message_id === 'string' && ctx.quoted_message_id.trim()) ||
+    (typeof ctx?.stanza_id === 'string' && ctx.stanza_id.trim()) ||
+    '';
+  const quotedMessageId = existingQuotedId || ctxId;
+
+  const ctxSender =
+    (typeof ctx?.replied_to_sender === 'string' && ctx.replied_to_sender.trim()) ||
+    (typeof ctx?.quoted_sender_jid === 'string' && ctx.quoted_sender_jid.trim()) ||
+    (typeof msg.quoted_sender_jid === 'string' && msg.quoted_sender_jid.trim()) ||
+    '';
+  const ctxContent =
+    (typeof ctx?.quoted_body === 'string' && ctx.quoted_body.trim()) ||
+    (typeof ctx?.quoted_content === 'string' && ctx.quoted_content.trim()) ||
+    '';
+
+  const patch: Record<string, unknown> = {};
+  if (quotedMessageId) {
+    patch.quoted_message_id = quotedMessageId;
+  }
+  if (ctxSender) {
+    patch.quoted_sender_jid = ctxSender;
+    const resolvedName = nameDirectory.get(ctxSender);
+    if (resolvedName) {
+      patch.quoted_sender_name = resolvedName;
+    }
+  }
+  if (ctxContent) {
+    patch.quoted_content = ctxContent;
+  }
+  return patch;
+}
+
 export function createWaRouter(
   prisma: PrismaClient,
   gowa: GowaClient,
@@ -721,13 +784,18 @@ export function createWaRouter(
       const enrichedMessages = (typed.data ?? []).map((msg) => {
         const senderJid = typeof msg.sender_jid === 'string' ? msg.sender_jid : '';
         const contactName = nameDirectory.get(senderJid);
+        const quotedPatch = extractQuotedMetadata(msg, nameDirectory);
         if (contactName) {
-          return { ...msg, sender_display_name: contactName };
+          return { ...msg, ...quotedPatch, sender_display_name: contactName };
         }
         if (typeof msg.sender_display_name === 'string' && msg.sender_display_name) {
-          return { ...msg, sender_display_name: normalizeDisplayName(msg.sender_display_name) };
+          return {
+            ...msg,
+            ...quotedPatch,
+            sender_display_name: normalizeDisplayName(msg.sender_display_name),
+          };
         }
-        return msg;
+        return Object.keys(quotedPatch).length > 0 ? { ...msg, ...quotedPatch } : msg;
       });
 
       const senderMap: Record<string, { name: string; username: string }> = {};
@@ -795,6 +863,10 @@ export function createWaRouter(
     async (req: Request, res: Response): Promise<void> => {
       const phone = typeof req.body.phone === 'string' ? req.body.phone.trim() : '';
       const caption = typeof req.body.caption === 'string' ? req.body.caption : undefined;
+      const replyMessageId =
+        typeof req.body.reply_message_id === 'string' && req.body.reply_message_id.trim()
+          ? req.body.reply_message_id.trim()
+          : undefined;
       if (!phone || !req.file) {
         res.status(400).json({ error: 'phone and image file are required' });
         return;
@@ -806,6 +878,7 @@ export function createWaRouter(
         file: req.file.buffer,
         filename: req.file.originalname || 'image.jpg',
         mimetype: req.file.mimetype || 'image/jpeg',
+        replyMessageId,
       })) as Record<string, unknown>;
 
       const gowaMessageId =
@@ -839,6 +912,10 @@ export function createWaRouter(
     async (req: Request, res: Response): Promise<void> => {
       const phone = typeof req.body.phone === 'string' ? req.body.phone.trim() : '';
       const caption = typeof req.body.caption === 'string' ? req.body.caption : undefined;
+      const replyMessageId =
+        typeof req.body.reply_message_id === 'string' && req.body.reply_message_id.trim()
+          ? req.body.reply_message_id.trim()
+          : undefined;
       if (!phone || !req.file) {
         res.status(400).json({ error: 'phone and file are required' });
         return;
@@ -850,6 +927,7 @@ export function createWaRouter(
         file: req.file.buffer,
         filename: req.file.originalname || 'document',
         mimetype: req.file.mimetype || 'application/octet-stream',
+        replyMessageId,
       })) as Record<string, unknown>;
 
       const gowaMessageId =
@@ -883,6 +961,10 @@ export function createWaRouter(
     async (req: Request, res: Response): Promise<void> => {
       const phone = typeof req.body.phone === 'string' ? req.body.phone.trim() : '';
       const caption = typeof req.body.caption === 'string' ? req.body.caption : undefined;
+      const replyMessageId =
+        typeof req.body.reply_message_id === 'string' && req.body.reply_message_id.trim()
+          ? req.body.reply_message_id.trim()
+          : undefined;
       if (!phone || !req.file) {
         res.status(400).json({ error: 'phone and video are required' });
         return;
@@ -899,6 +981,7 @@ export function createWaRouter(
         file: req.file.buffer,
         filename: req.file.originalname || 'video.mp4',
         mimetype: req.file.mimetype || 'video/mp4',
+        replyMessageId,
       })) as Record<string, unknown>;
 
       const gowaMessageId =

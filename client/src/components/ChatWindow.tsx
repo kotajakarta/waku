@@ -1370,15 +1370,64 @@ export function ChatWindow({
     }
   }
 
+function resolveQuotedMeta(msg: MessageItem): {
+  id: string;
+  senderJid?: string;
+  senderName?: string;
+  content?: string;
+} | null {
+  let ctx: Record<string, unknown> | null = null;
+  if (msg.context_metadata) {
+    if (typeof msg.context_metadata === 'string') {
+      try {
+        const parsed: unknown = JSON.parse(msg.context_metadata);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          ctx = parsed as Record<string, unknown>;
+        }
+      } catch {
+        ctx = null;
+      }
+    } else if (typeof msg.context_metadata === 'object' && !Array.isArray(msg.context_metadata)) {
+      ctx = msg.context_metadata;
+    }
+  }
+
+  const id =
+    (typeof msg.quoted_message_id === 'string' && msg.quoted_message_id.trim()) ||
+    (typeof ctx?.replied_to_id === 'string' && ctx.replied_to_id.trim()) ||
+    (typeof ctx?.quoted_message_id === 'string' && ctx.quoted_message_id.trim()) ||
+    (typeof ctx?.stanza_id === 'string' && ctx.stanza_id.trim()) ||
+    '';
+
+  if (!id) return null;
+
+  const senderJid =
+    (typeof msg.quoted_sender_jid === 'string' && msg.quoted_sender_jid.trim()) ||
+    (typeof ctx?.replied_to_sender === 'string' && ctx.replied_to_sender.trim()) ||
+    (typeof ctx?.quoted_sender_jid === 'string' && ctx.quoted_sender_jid.trim()) ||
+    undefined;
+  const senderName =
+    (typeof msg.quoted_sender_name === 'string' && msg.quoted_sender_name.trim()) || undefined;
+  const content =
+    (typeof msg.quoted_content === 'string' && msg.quoted_content.trim()) ||
+    (typeof ctx?.quoted_body === 'string' && ctx.quoted_body.trim()) ||
+    (typeof ctx?.quoted_content === 'string' && ctx.quoted_content.trim()) ||
+    undefined;
+
+  return { id, senderJid, senderName, content };
+}
+
   async function handleSendPendingFiles(): Promise<void> {
     if (!activeDevice || !chat || pendingFiles.length === 0 || sending) return;
     setSending(true);
     setErrorMsg('');
+    const currentReplyId = replyTo?.id;
     try {
       const queue = [...pendingFiles];
       for (let i = 0; i < queue.length; i += 1) {
         const item = queue[i]!;
         const itemCaption = i === 0 && caption.trim() ? caption.trim() : undefined;
+        const itemReplyId = i === 0 ? currentReplyId : undefined;
         setUploadProgress({
           current: i + 1,
           total: queue.length,
@@ -1399,7 +1448,8 @@ export function ChatWindow({
             chat.jid,
             item.file,
             itemCaption,
-            onProgress
+            onProgress,
+            itemReplyId
           );
         } else if (item.kind === 'video') {
           await api.sendVideo(
@@ -1407,7 +1457,8 @@ export function ChatWindow({
             chat.jid,
             item.file,
             itemCaption,
-            onProgress
+            onProgress,
+            itemReplyId
           );
         } else {
           await api.sendFile(
@@ -1415,13 +1466,15 @@ export function ChatWindow({
             chat.jid,
             item.file,
             itemCaption,
-            onProgress
+            onProgress,
+            itemReplyId
           );
         }
       }
       revokeAllPendingFiles(queue);
       setPendingFiles([]);
       setCaption('');
+      setReplyTo(null);
       onMessageSent();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Gagal mengirim media');
@@ -2046,9 +2099,19 @@ export function ChatWindow({
                   download: true,
                 })
               : '';
-            const quotedMsg = msg.quoted_message_id
-              ? messagesById.get(msg.quoted_message_id)
-              : undefined;
+            const quotedMeta = resolveQuotedMeta(msg);
+            const quotedMsg = quotedMeta ? messagesById.get(quotedMeta.id) : undefined;
+            const quotedFallbackSender = quotedMeta
+              ? quotedMeta.senderName ||
+                (quotedMeta.senderJid &&
+                activeDevice.phoneJid &&
+                quotedMeta.senderJid === activeDevice.phoneJid
+                  ? 'Anda'
+                  : quotedMeta.senderJid && !quotedMeta.senderJid.endsWith('@lid')
+                    ? quotedMeta.senderJid.replace(/@.+$/, '')
+                    : 'Membalas pesan')
+              : 'Membalas pesan';
+            const quotedFallbackContent = quotedMeta?.content || 'Pesan sebelumnya tidak dimuat';
             const isSelected = selectedMsgIds.has(msg.id);
             const isHighlighted = highlightedMsgId === msg.id;
             const isPinnedMsg = pinnedMsgIdSet.has(msg.id);
@@ -2338,7 +2401,7 @@ export function ChatWindow({
                             : 'bg-[var(--bubble-in)] text-[var(--text-primary)] border border-[var(--bubble-in-border)]'
                         }`}
                       >
-                        {(showGroupSenderName || msg.quoted_message_id) && (
+                        {(showGroupSenderName || quotedMeta) && (
                           <div className="px-3.5 pt-2.5 pb-1.5">
                             {showGroupSenderName && (
                               <div
@@ -2349,7 +2412,7 @@ export function ChatWindow({
                               </div>
                             )}
 
-                            {msg.quoted_message_id && (
+                            {quotedMeta && (
                               <button
                                 type="button"
                                 onClick={(e) => {
@@ -2370,12 +2433,12 @@ export function ChatWindow({
                                       ? 'Anda'
                                       : quotedMsg.sender_display_name ||
                                         quotedMsg.sender_jid.replace(/@.+$/, '')
-                                    : 'Membalas pesan'}
+                                    : quotedFallbackSender}
                                 </div>
                                 <div className="truncate opacity-85">
                                   {quotedMsg
                                     ? quotedMsg.content || quotedMsg.filename || '[Media]'
-                                    : 'Pesan sebelumnya tidak dimuat'}
+                                    : quotedFallbackContent}
                                 </div>
                               </button>
                             )}
@@ -2445,7 +2508,7 @@ export function ChatWindow({
                         )}
 
                         {/* Quoted Reply Preview */}
-                        {msg.quoted_message_id && (
+                        {quotedMeta && (
                           <button
                             type="button"
                             onClick={(e) => {
@@ -2466,12 +2529,12 @@ export function ChatWindow({
                                   ? 'Anda'
                                   : quotedMsg.sender_display_name ||
                                     quotedMsg.sender_jid.replace(/@.+$/, '')
-                                : 'Membalas pesan'}
+                                : quotedFallbackSender}
                             </div>
                             <div className="truncate opacity-85">
                               {quotedMsg
                                 ? quotedMsg.content || quotedMsg.filename || '[Media]'
-                                : 'Pesan sebelumnya tidak dimuat'}
+                                : quotedFallbackContent}
                             </div>
                           </button>
                         )}

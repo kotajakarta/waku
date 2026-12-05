@@ -423,4 +423,57 @@ describe('ChatWindow', () => {
     expect(msg2?.querySelector('.rounded-full.h-7.w-7')).not.toBeNull();
     expect(msg3?.querySelector('.rounded-full.h-7.w-7')).not.toBeNull();
   });
+
+  it('renders quoted preview from GOWA context_metadata JSON string and falls back to quoted_sender_name when parent is unloaded', () => {
+    const group: ChatItem = {
+      jid: '120363999@g.us',
+      name: 'Grup Reply',
+      last_message_time: '2026-11-30T10:00:00Z',
+    };
+    const msgs: MessageItem[] = [
+      {
+        id: 'orig-1',
+        chat_jid: group.jid,
+        sender_jid: '628222@s.whatsapp.net',
+        sender_display_name: 'Siti',
+        content: 'Jadwal rapat besok jam 10',
+        timestamp: '2026-11-30T09:00:00Z',
+        is_from_me: false,
+      },
+      {
+        id: 'reply-with-context',
+        chat_jid: group.jid,
+        sender_jid: '628111@s.whatsapp.net',
+        content: 'Oke siap hadir',
+        timestamp: '2026-11-30T09:05:00Z',
+        is_from_me: true,
+        context_metadata: JSON.stringify({
+          replied_to_id: 'orig-1',
+          replied_to_sender: '628222@s.whatsapp.net',
+        }),
+      },
+      {
+        id: 'reply-unloaded-parent',
+        chat_jid: group.jid,
+        sender_jid: '628333@s.whatsapp.net',
+        sender_display_name: 'Budi',
+        content: 'Setuju dengan pesan lama itu',
+        timestamp: '2026-11-30T09:06:00Z',
+        is_from_me: false,
+        quoted_message_id: 'older-not-loaded-99',
+        quoted_sender_jid: '628222@s.whatsapp.net',
+        quoted_sender_name: 'Siti',
+      },
+    ];
+
+    mount(baseProps({ chats: [group], chat: group, messages: msgs }));
+
+    const replyBubble = container.querySelector('#msg-bubble-reply-with-context');
+    expect(replyBubble?.textContent).toContain('Siti');
+    expect(replyBubble?.textContent).toContain('Jadwal rapat besok jam 10');
+
+    const unloadedBubble = container.querySelector('#msg-bubble-reply-unloaded-parent');
+    expect(unloadedBubble?.textContent).toContain('Siti');
+    expect(unloadedBubble?.textContent).toContain('Pesan sebelumnya tidak dimuat');
+  });
 });

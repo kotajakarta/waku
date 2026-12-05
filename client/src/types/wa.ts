@@ -105,6 +105,10 @@ export interface MessageItem {
   file_length?: number;
   reactions?: MessageReaction[];
   quoted_message_id?: string;
+  quoted_sender_jid?: string;
+  quoted_sender_name?: string;
+  quoted_content?: string;
+  context_metadata?: string | Record<string, unknown>;
   ack?: number | string;
   status?: string;
   is_read?: boolean;

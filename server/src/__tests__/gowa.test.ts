@@ -6,9 +6,12 @@ import { createApp, type AppDependencies } from '../app.js';
 function setupGowaTestApp(): {
   app: ReturnType<typeof createApp>;
   sentMessages: Array<{ deviceId: string; phone: string; message: string }>;
+  sentMediaReplies: Array<{ kind: string; phone: string; replyMessageId?: string }>;
+  updatedAvatars: Array<{ deviceId: string; filename: string; mimetype: string; size: number }>;
 } {
   const now = new Date();
   const sentMessages: Array<{ deviceId: string; phone: string; message: string }> = [];
+  const sentMediaReplies: Array<{ kind: string; phone: string; replyMessageId?: string }> = [];
   const updatedAvatars: Array<{ deviceId: string; filename: string; mimetype: string; size: number }> = [];
 
   const users = [
@@ -379,16 +382,53 @@ function setupGowaTestApp(): {
       ],
       pagination: { limit: 50, offset: 0, total: 4 },
     }),
-    getChatMessages: async () => ({
-      data: [{ id: 'm1', chat_jid: '628123456@s.whatsapp.net', sender_jid: '628123456@s.whatsapp.net', content: 'Halo', is_from_me: false }],
-      pagination: { limit: 50, offset: 0, total: 1 },
-    }),
+    getChatMessages: async (_deviceId: string, chatJid: string) => {
+      if (chatJid === '120363367494139018@g.us') {
+        return {
+          data: [
+            {
+              id: 'm-orig-1',
+              chat_jid: chatJid,
+              sender_jid: '628123456@s.whatsapp.net',
+              content: 'Pesan asli yang dibalas',
+              is_from_me: false,
+            },
+            {
+              id: 'm-reply-1',
+              chat_jid: chatJid,
+              sender_jid: '628999@s.whatsapp.net',
+              content: 'Siap, diterima',
+              is_from_me: true,
+              context_metadata: JSON.stringify({
+                replied_to_id: 'm-orig-1',
+                replied_to_sender: '628123456@s.whatsapp.net',
+              }),
+            },
+          ],
+          pagination: { limit: 50, offset: 0, total: 2 },
+        };
+      }
+      return {
+        data: [{ id: 'm1', chat_jid: '628123456@s.whatsapp.net', sender_jid: '628123456@s.whatsapp.net', content: 'Halo', is_from_me: false }],
+        pagination: { limit: 50, offset: 0, total: 1 },
+      };
+    },
     sendMessage: async (deviceId: string, payload: { phone: string; message: string }) => {
       sentMessages.push({ deviceId, phone: payload.phone, message: payload.message });
       return { message_id: 'm-sent-1', status: 'sent' };
     },
-    sendImage: async () => ({ message_id: 'img-1', status: 'sent' }),
-    sendFile: async () => ({ message_id: 'file-1', status: 'sent' }),
+    sendImage: async (_deviceId: string, payload: { phone: string; replyMessageId?: string }) => {
+      sentMediaReplies.push({ kind: 'image', phone: payload.phone, replyMessageId: payload.replyMessageId });
+      return { message_id: 'img-1', status: 'sent' };
+    },
+    sendFile: async (_deviceId: string, payload: { phone: string; replyMessageId?: string }) => {
+      sentMediaReplies.push({ kind: 'file', phone: payload.phone, replyMessageId: payload.replyMessageId });
+      return { message_id: 'file-1', status: 'sent' };
+    },
+    sendVideo: async (_deviceId: string, payload: { phone: string; replyMessageId?: string }) => {
+      sentMediaReplies.push({ kind: 'video', phone: payload.phone, replyMessageId: payload.replyMessageId });
+      return { message_id: 'vid-1', status: 'sent' };
+    },
     reactMessage: async () => ({ status: 'ok' }),
     revokeMessage: async () => ({ status: 'ok' }),
     markMessageRead: async () => ({ status: 'ok' }),
@@ -458,18 +498,20 @@ function setupGowaTestApp(): {
     jwtSecret: 'test-jwt-secret-key-at-least-32-chars!!',
   });
 
-  return { app, sentMessages, updatedAvatars };
+  return { app, sentMessages, sentMediaReplies, updatedAvatars };
 }
 
 describe('GOWA Proxy, IDOR & SSRF Guards', () => {
   let app: ReturnType<typeof createApp>;
   let sentMessages: Array<{ deviceId: string; phone: string; message: string }>;
+  let sentMediaReplies: Array<{ kind: string; phone: string; replyMessageId?: string }>;
   let updatedAvatars: Array<{ deviceId: string; filename: string; mimetype: string; size: number }>;
 
   beforeEach(() => {
     const setup = setupGowaTestApp();
     app = setup.app;
     sentMessages = setup.sentMessages;
+    sentMediaReplies = setup.sentMediaReplies;
     updatedAvatars = setup.updatedAvatars;
   });
 
@@ -966,5 +1008,56 @@ describe('GOWA Proxy, IDOR & SSRF Guards', () => {
     expect(afterDel.status).toBe(200);
     expect(afterDel.body.pins).toHaveLength(1);
     expect(afterDel.body.pins[0].messageId).toBe('m-important-2');
+  });
+
+  it('extracts quoted_message_id and quoted_sender metadata from GOWA context_metadata', async () => {
+    const adminToken = await loginAs('admin', 'Admin123!');
+    const groupJid = encodeURIComponent('120363367494139018@g.us');
+
+    const res = await request(app)
+      .get(`/api/wa/dev-main/chats/${groupJid}/messages`)
+      .set('Authorization', `Bearer ${adminToken}`);
+
+    expect(res.status).toBe(200);
+    const msgs = res.body.results.data as Array<Record<string, unknown>>;
+    const replyMsg = msgs.find((m) => m.id === 'm-reply-1');
+    expect(replyMsg).toBeDefined();
+    expect(replyMsg?.quoted_message_id).toBe('m-orig-1');
+    expect(replyMsg?.quoted_sender_jid).toBe('628123456@s.whatsapp.net');
+    expect(replyMsg?.quoted_sender_name).toBe('Hc Lukman H. SIT');
+  });
+
+  it('forwards reply_message_id on send/image, send/file, and send/video', async () => {
+    const adminToken = await loginAs('admin', 'Admin123!');
+
+    const imgRes = await request(app)
+      .post('/api/wa/dev-main/send/image')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .field('phone', '628123456@s.whatsapp.net')
+      .field('reply_message_id', 'm-reply-target-img')
+      .attach('image', Buffer.from('fake-img'), { filename: 'foto.jpg', contentType: 'image/jpeg' });
+    expect(imgRes.status).toBe(200);
+
+    const fileRes = await request(app)
+      .post('/api/wa/dev-main/send/file')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .field('phone', '120363367494139018@g.us')
+      .field('reply_message_id', 'm-reply-target-file')
+      .attach('file', Buffer.from('fake-pdf'), { filename: 'doc.pdf', contentType: 'application/pdf' });
+    expect(fileRes.status).toBe(200);
+
+    const vidRes = await request(app)
+      .post('/api/wa/dev-main/send/video')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .field('phone', '120363367494139018@g.us')
+      .field('reply_message_id', 'm-reply-target-vid')
+      .attach('video', Buffer.from('fake-mp4'), { filename: 'clip.mp4', contentType: 'video/mp4' });
+    expect(vidRes.status).toBe(200);
+
+    expect(sentMediaReplies).toEqual([
+      { kind: 'image', phone: '628123456@s.whatsapp.net', replyMessageId: 'm-reply-target-img' },
+      { kind: 'file', phone: '120363367494139018@g.us', replyMessageId: 'm-reply-target-file' },
+      { kind: 'video', phone: '120363367494139018@g.us', replyMessageId: 'm-reply-target-vid' },
+    ]);
   });
 });
