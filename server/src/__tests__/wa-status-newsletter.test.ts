@@ -174,6 +174,28 @@ describe('Newsletter Name Resolution & WhatsApp Statuses Endpoint', () => {
     expect(res.body.groups[1].items[0].has_media).toBe(true);
   });
 
+  it('clamps upstream getChatMessages limit to at most 100 even when caller requests limit > 100 or omits limit', async () => {
+    const seenLimits: number[] = [];
+    const { app, token } = createWaTestApp({
+      getChatMessages: async (_deviceId, _chatJid, params) => {
+        seenLimits.push(params.limit ?? -1);
+        return { data: [] };
+      },
+    });
+
+    const resDefault = await request(app)
+      .get('/api/wa/gowa-1/statuses')
+      .set('Authorization', `Bearer ${token}`);
+    expect(resDefault.status).toBe(200);
+
+    const resHigh = await request(app)
+      .get('/api/wa/gowa-1/statuses?limit=150')
+      .set('Authorization', `Bearer ${token}`);
+    expect(resHigh.status).toBe(200);
+
+    expect(seenLimits).toEqual([100, 100]);
+  });
+
   it('rejects unauthenticated requests to /statuses with 401', async () => {
     const { app } = createWaTestApp();
     const res = await request(app).get('/api/wa/gowa-1/statuses');

@@ -395,8 +395,8 @@ export function createWaRouter(
     const deviceId = req.deviceAccess!.gowaDeviceId;
     const rawHours = req.query.hours !== undefined ? Number(req.query.hours) : 24;
     const hours = Number.isFinite(rawHours) ? Math.min(Math.max(rawHours, 0), 168) : 24;
-    const rawLimit = req.query.limit !== undefined ? Number(req.query.limit) : 150;
-    const limit = Number.isFinite(rawLimit) ? Math.min(Math.max(Math.floor(rawLimit), 1), 200) : 150;
+    const rawLimit = req.query.limit !== undefined ? Number(req.query.limit) : 100;
+    const limit = Number.isFinite(rawLimit) ? Math.min(Math.max(Math.floor(rawLimit), 1), 100) : 100;
 
     const [rawResults, nameDirectory, savedContacts] = await Promise.all([
       gowa.getChatMessages(deviceId, 'status@broadcast', { limit, offset: 0 }),

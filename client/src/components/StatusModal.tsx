@@ -108,7 +108,7 @@ export function StatusModal({ deviceId, onClose, onStartChat }: StatusModalProps
     setLoading(true);
     setError('');
     try {
-      const res = await api.getStatuses(deviceId, { hours, limit: 150 });
+      const res = await api.getStatuses(deviceId, { hours, limit: 100 });
       setGroups(res.groups ?? []);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Gagal memuat status WhatsApp');
