@@ -1783,12 +1783,32 @@ export function ChatWindow({
             </span>
           </div>
         ) : (
-          orderedMessages.map((msg) => {
+          orderedMessages.map((msg, msgIndex) => {
             const dateKey = new Date(msg.timestamp).toDateString();
             const showDate = dateKey !== lastDateKey;
             lastDateKey = dateKey;
 
             const isOut = Boolean(msg.is_from_me);
+            const prevMsg = msgIndex > 0 ? orderedMessages[msgIndex - 1] : undefined;
+            const nextMsg =
+              msgIndex < orderedMessages.length - 1 ? orderedMessages[msgIndex + 1] : undefined;
+            const currentSenderKey = isOut ? '__me__' : msg.sender_jid || chat.jid;
+            const prevSenderKey = prevMsg
+              ? prevMsg.is_from_me
+                ? '__me__'
+                : prevMsg.sender_jid || chat.jid
+              : '';
+            const nextSenderKey = nextMsg
+              ? nextMsg.is_from_me
+                ? '__me__'
+                : nextMsg.sender_jid || chat.jid
+              : '';
+            const isSameSenderAsPrev =
+              !showDate && Boolean(prevMsg) && prevSenderKey === currentSenderKey;
+            const nextDateKey = nextMsg ? new Date(nextMsg.timestamp).toDateString() : '';
+            const isSameSenderAsNext =
+              Boolean(nextMsg) && nextDateKey === dateKey && nextSenderKey === currentSenderKey;
+
             const senderLabel = msg.sender_display_name || msg.sender_jid?.replace(/@.+$/, '') || '';
             const agent = senderMap[msg.id];
             const mediaType = (msg.media_type || '').toLowerCase();
@@ -1812,6 +1832,119 @@ export function ChatWindow({
             const isSelected = selectedMsgIds.has(msg.id);
             const isHighlighted = highlightedMsgId === msg.id;
             const isPinnedMsg = pinnedMsgIdSet.has(msg.id);
+            const isSticker = Boolean(
+              mediaSrc && !mediaType.includes('once') && mediaType === 'sticker'
+            );
+            const isFullBleedImage = Boolean(
+              mediaSrc && !mediaType.includes('once') && mediaType.includes('image') && !isSticker
+            );
+            const hasCaption = Boolean(!isCall && msg.content && msg.content.trim().length > 0);
+            const showGroupSenderName = Boolean(
+              !isOut && isGroup && senderLabel && !isSameSenderAsPrev
+            );
+            const showIncomingAvatar = !isOut && !isSameSenderAsNext;
+            const incomingAvatarJid = isGroup ? msg.sender_jid || chat.jid : chat.jid;
+            const incomingAvatarName = isGroup
+              ? senderLabel || chat.name || chat.jid
+              : chat.name || senderLabel || chat.jid;
+
+            const renderMetaFooter = (onMediaOverlay: boolean) => {
+              const mutedClass = onMediaOverlay
+                ? 'text-white/90'
+                : isOut
+                  ? 'text-[var(--bubble-out-muted)]'
+                  : 'text-[var(--text-muted)]';
+              return (
+                <>
+                  {isPinnedMsg && (
+                    <span
+                      title="Pesan tersemat"
+                      className={`inline-flex items-center ${
+                        onMediaOverlay
+                          ? 'text-amber-300'
+                          : isOut
+                            ? 'text-amber-200'
+                            : 'text-[var(--primary)]'
+                      }`}
+                    >
+                      <Pin className="h-3 w-3" />
+                    </span>
+                  )}
+                  {agent && (
+                    <span
+                      className={`text-[10px] px-1.5 py-0.2 rounded font-medium ${
+                        onMediaOverlay
+                          ? 'bg-white/20 text-white'
+                          : isOut
+                            ? 'bg-white/15 text-blue-100'
+                            : 'bg-[var(--accent-soft)] text-[var(--accent)]'
+                      }`}
+                    >
+                      {agent.name}
+                    </span>
+                  )}
+                  {(msg.is_edited || msg.edited) && (
+                    <span className={`text-[10px] italic ${mutedClass}`}>Diedit</span>
+                  )}
+                  <span className={`text-[10.5px] tabular-nums leading-none ${mutedClass}`}>
+                    {formatMessageTime(msg.timestamp)}
+                  </span>
+                  {isOut &&
+                    (() => {
+                      if (msg.id.startsWith('optimistic-')) {
+                        return (
+                          <Clock
+                            className="h-3 w-3 text-orange-200/80 animate-pulse"
+                            aria-label="Mengirim"
+                          />
+                        );
+                      }
+                      const liveReceipt = receiptMap?.[msg.id];
+                      const rawStatus = String(msg.status ?? msg.ack ?? '').toLowerCase();
+                      const isRead =
+                        liveReceipt === 'read' ||
+                        msg.is_read === true ||
+                        rawStatus === 'read' ||
+                        rawStatus === 'played' ||
+                        rawStatus === '3' ||
+                        rawStatus === '4';
+                      const isDelivered =
+                        liveReceipt === 'delivered' ||
+                        rawStatus === 'delivered' ||
+                        rawStatus === '2';
+                      const isSentOnly =
+                        liveReceipt === 'sent' || rawStatus === 'sent' || rawStatus === '1';
+
+                      if (isRead) {
+                        return (
+                          <CheckCheck
+                            className="h-3.5 w-3.5 text-sky-400"
+                            aria-label="Dibaca"
+                          />
+                        );
+                      }
+                      if (isDelivered || !isSentOnly) {
+                        return (
+                          <CheckCheck
+                            className={`h-3.5 w-3.5 ${
+                              onMediaOverlay ? 'text-white/90' : 'text-orange-200/85'
+                            }`}
+                            aria-label="Terkirim"
+                          />
+                        );
+                      }
+                      return (
+                        <Check
+                          className={`h-3.5 w-3.5 ${
+                            onMediaOverlay ? 'text-white/90' : 'text-orange-200/85'
+                          }`}
+                          aria-label="Terkirim ke server"
+                        />
+                      );
+                    })()}
+                </>
+              );
+            };
 
             return (
               <div key={msg.id} id={`msg-bubble-${msg.id}`}>
@@ -1829,7 +1962,9 @@ export function ChatWindow({
                   onClick={() => {
                     if (selectMode) toggleSelectMsg(msg.id);
                   }}
-                  className={`flex items-center gap-2 group ${isOut ? 'justify-end' : 'justify-start'} mb-1.5 rounded-lg transition ${
+                  className={`flex items-end gap-2 group ${isOut ? 'justify-end' : 'justify-start'} ${
+                    isSameSenderAsNext ? 'mb-0.5' : 'mb-2.5'
+                  } rounded-xl transition ${
                     selectMode ? 'cursor-pointer px-1.5 py-0.5 hover:bg-[var(--bg-hover)]/50' : ''
                   } ${isSelected ? 'bg-[var(--primary-soft)]/70' : ''} ${
                     isHighlighted ? 'ring-2 ring-[var(--primary)] bg-[var(--primary-soft)]/60 p-1' : ''
@@ -1837,7 +1972,7 @@ export function ChatWindow({
                 >
                   {selectMode && (
                     <span
-                      className={`h-4.5 w-4.5 rounded border flex items-center justify-center shrink-0 ${
+                      className={`self-center h-4.5 w-4.5 rounded border flex items-center justify-center shrink-0 ${
                         isSelected
                           ? 'bg-[var(--primary)] border-[var(--primary)] text-white'
                           : 'border-[var(--border-default)] bg-[var(--bg-surface)]'
@@ -1847,53 +1982,32 @@ export function ChatWindow({
                     </span>
                   )}
 
+                  {!isOut && (
+                    <div className="w-7 shrink-0 flex items-end justify-center">
+                      {showIncomingAvatar ? (
+                        <Avatar
+                          deviceId={activeDevice.gowaDeviceId}
+                          jid={incomingAvatarJid}
+                          name={incomingAvatarName}
+                          size="xs"
+                          shape="circle"
+                        />
+                      ) : (
+                        <div className="w-7 h-7" aria-hidden="true" />
+                      )}
+                    </div>
+                  )}
+
                   <div className="relative max-w-[82%] md:max-w-[68%]">
-                    {/* Hover quick actions */}
+                    {/* Hover quick actions (Signal-style side bar) */}
                     {!selectMode && !msg.id.startsWith('optimistic-') && (
                       <div
-                        className={`opacity-0 group-hover:opacity-100 transition-opacity absolute top-1 z-10 flex items-center gap-0.5 bg-[var(--bg-surface)] border border-[var(--border-default)] rounded-md px-1 py-0.5 shadow-sm ${
-                          isOut
-                            ? canSend
-                              ? '-left-40'
-                              : '-left-10'
-                            : canSend
-                              ? '-right-32'
-                              : '-right-10'
+                        className={`opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity absolute top-1/2 -translate-y-1/2 z-10 flex items-center ${
+                          isOut ? 'right-full pr-1.5' : 'left-full pl-1.5'
                         }`}
                       >
-                        <button
-                          type="button"
-                          disabled={pinningMsgId === msg.id}
-                          onClick={() => void handleTogglePinMessage(msg)}
-                          title={isPinnedMsg ? 'Lepas sematan pesan' : 'Sematkan pesan penting'}
-                          className={`p-1 rounded hover:bg-[var(--bg-hover)] cursor-pointer disabled:opacity-50 ${
-                            isPinnedMsg ? 'text-[var(--primary)]' : 'text-[var(--text-secondary)]'
-                          }`}
-                        >
-                          {isPinnedMsg ? (
-                            <PinOff className="h-3.5 w-3.5" />
-                          ) : (
-                            <Pin className="h-3.5 w-3.5" />
-                          )}
-                        </button>
-                        {canSend && (
-                          <>
-                            <button
-                              type="button"
-                              onClick={() => setReplyTo(msg)}
-                              title="Balas"
-                              className="p-1 rounded hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] cursor-pointer"
-                            >
-                              <Reply className="h-3.5 w-3.5" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setForwardMessages([msg])}
-                              title="Teruskan"
-                              className="p-1 rounded hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] cursor-pointer"
-                            >
-                              <Forward className="h-3.5 w-3.5" />
-                            </button>
+                        <div className="flex items-center gap-0.5 rounded-full bg-[var(--bg-surface)]/95 backdrop-blur-xs border border-[var(--border-default)] px-1 py-0.5 shadow-sm">
+                          {canSend && (
                             <button
                               type="button"
                               onClick={() =>
@@ -1902,22 +2016,74 @@ export function ChatWindow({
                                 )
                               }
                               title="Reaksi"
-                              className="p-1 rounded hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] cursor-pointer"
+                              aria-label="Reaksi"
+                              className="p-1.5 rounded-full hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] cursor-pointer"
                             >
                               <Smile className="h-3.5 w-3.5" />
                             </button>
-                            {isOut && (
+                          )}
+                          {hasMedia && downloadSrc && (
+                            <a
+                              href={downloadSrc}
+                              download={msg.filename || true}
+                              onClick={(e) => e.stopPropagation()}
+                              title="Unduh media"
+                              aria-label="Unduh media"
+                              className="p-1.5 rounded-full hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] cursor-pointer"
+                            >
+                              <Download className="h-3.5 w-3.5" />
+                            </a>
+                          )}
+                          {canSend && (
+                            <>
                               <button
                                 type="button"
-                                onClick={() => void handleRevoke(msg.id)}
-                                title="Hapus untuk semua"
-                                className="p-1 rounded hover:bg-rose-500/15 text-rose-500 cursor-pointer"
+                                onClick={() => setReplyTo(msg)}
+                                title="Balas"
+                                aria-label="Balas"
+                                className="p-1.5 rounded-full hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] cursor-pointer"
                               >
-                                <Trash2 className="h-3.5 w-3.5" />
+                                <Reply className="h-3.5 w-3.5" />
                               </button>
+                              <button
+                                type="button"
+                                onClick={() => setForwardMessages([msg])}
+                                title="Teruskan"
+                                aria-label="Teruskan"
+                                className="p-1.5 rounded-full hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] cursor-pointer"
+                              >
+                                <Forward className="h-3.5 w-3.5" />
+                              </button>
+                            </>
+                          )}
+                          <button
+                            type="button"
+                            disabled={pinningMsgId === msg.id}
+                            onClick={() => void handleTogglePinMessage(msg)}
+                            title={isPinnedMsg ? 'Lepas sematan pesan' : 'Sematkan pesan penting'}
+                            aria-label={isPinnedMsg ? 'Lepas sematan pesan' : 'Sematkan pesan penting'}
+                            className={`p-1.5 rounded-full hover:bg-[var(--bg-hover)] cursor-pointer disabled:opacity-50 ${
+                              isPinnedMsg ? 'text-[var(--primary)]' : 'text-[var(--text-secondary)]'
+                            }`}
+                          >
+                            {isPinnedMsg ? (
+                              <PinOff className="h-3.5 w-3.5" />
+                            ) : (
+                              <Pin className="h-3.5 w-3.5" />
                             )}
-                          </>
-                        )}
+                          </button>
+                          {canSend && isOut && (
+                            <button
+                              type="button"
+                              onClick={() => void handleRevoke(msg.id)}
+                              title="Hapus untuk semua"
+                              aria-label="Hapus untuk semua"
+                              className="p-1.5 rounded-full hover:bg-rose-500/15 text-rose-500 cursor-pointer"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          )}
+                        </div>
                       </div>
                     )}
 
@@ -1942,135 +2108,61 @@ export function ChatWindow({
                     )}
 
                     {/* Message Bubble */}
-                    <div
-                      onContextMenu={(e) => handleMessageContextMenu(e, msg, downloadSrc)}
-                      className={`rounded-lg px-3.5 py-2 text-[13.8px] leading-[1.45] break-words ${
-                        isOut
-                          ? 'bg-[var(--bubble-out)] text-[var(--bubble-out-fg)] shadow-xs'
-                          : 'bg-[var(--bubble-in)] text-[var(--text-primary)] border border-[var(--bubble-in-border)]'
-                      }`}
-                    >
-                      {!isOut && isGroup && senderLabel && (
-                        <div
-                          className="text-xs font-semibold mb-1 truncate"
-                          style={{ color: getSenderColor(msg.sender_jid || senderLabel) }}
-                        >
-                          {senderLabel}
-                        </div>
-                      )}
+                    {isFullBleedImage ? (
+                      <div
+                        data-testid="media-image-bubble"
+                        onContextMenu={(e) => handleMessageContextMenu(e, msg, downloadSrc)}
+                        className={`overflow-hidden rounded-2xl w-fit min-w-[200px] max-w-[340px] sm:max-w-[380px] text-[13.8px] leading-[1.45] break-words ${
+                          isOut
+                            ? 'bg-[var(--bubble-out)] text-[var(--bubble-out-fg)] shadow-xs'
+                            : 'bg-[var(--bubble-in)] text-[var(--text-primary)] border border-[var(--bubble-in-border)]'
+                        }`}
+                      >
+                        {(showGroupSenderName || msg.quoted_message_id) && (
+                          <div className="px-3.5 pt-2.5 pb-1.5">
+                            {showGroupSenderName && (
+                              <div
+                                className="text-xs font-semibold mb-1 truncate"
+                                style={{ color: getSenderColor(msg.sender_jid || senderLabel) }}
+                              >
+                                {senderLabel}
+                              </div>
+                            )}
 
-                      {/* Quoted Reply Preview */}
-                      {msg.quoted_message_id && (
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            if (quotedMsg) jumpToMessage(quotedMsg.id);
-                          }}
-                          className={`w-full text-left rounded-md px-2.5 py-1.5 mb-1.5 border-l-2 text-xs transition ${
-                            quotedMsg ? 'cursor-pointer' : 'cursor-default opacity-80'
-                          } ${
-                            isOut
-                              ? 'bg-black/15 border-orange-300 text-white/90 hover:bg-black/25'
-                              : 'bg-[var(--bg-subtle)] border-[var(--primary)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]'
-                          }`}
-                        >
-                          <div className="font-semibold text-[11px] truncate">
-                            {quotedMsg
-                              ? quotedMsg.is_from_me
-                                ? 'Anda'
-                                : quotedMsg.sender_display_name ||
-                                  quotedMsg.sender_jid.replace(/@.+$/, '')
-                              : 'Membalas pesan'}
-                          </div>
-                          <div className="truncate opacity-85">
-                            {quotedMsg
-                              ? quotedMsg.content || quotedMsg.filename || '[Media]'
-                              : 'Pesan sebelumnya tidak dimuat'}
-                          </div>
-                        </button>
-                      )}
-
-                      {/* Call Message Card */}
-                      {isCall && (() => {
-                        const isVideoCall = mediaType.includes('video');
-                        const defaultLabel = isOut
-                          ? isVideoCall
-                            ? 'Panggilan video keluar'
-                            : 'Panggilan keluar'
-                          : isVideoCall
-                            ? 'Panggilan video masuk'
-                            : 'Panggilan masuk';
-                        const trimmedContent = (msg.content || '').trim();
-                        const showSubtitle =
-                          trimmedContent.length > 0 &&
-                          trimmedContent.toLowerCase() !== defaultLabel.toLowerCase();
-                        return (
-                          <div
-                            data-testid="call-message-card"
-                            className={`flex items-center gap-2.5 px-3 py-2 rounded-md mb-1 border ${
-                              isOut
-                                ? 'bg-white/10 border-white/15 text-white'
-                                : 'bg-[var(--bg-subtle)] border-[var(--border-default)] text-[var(--text-primary)]'
-                            }`}
-                          >
-                            <div
-                              className={`h-8 w-8 rounded-full flex items-center justify-center shrink-0 ${
-                                isOut
-                                  ? 'bg-white/15 text-emerald-200'
-                                  : 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
-                              }`}
-                            >
-                              {isOut ? (
-                                <PhoneOutgoing className="h-4 w-4" aria-label="Panggilan keluar" />
-                              ) : (
-                                <PhoneIncoming className="h-4 w-4" aria-label="Panggilan masuk" />
-                              )}
-                            </div>
-                            <div className="min-w-0 flex-1">
-                              <div className="text-xs font-semibold truncate">{defaultLabel}</div>
-                              {showSubtitle && (
-                                <div
-                                  className={`text-[11px] truncate ${
-                                    isOut
-                                      ? 'text-[var(--bubble-out-muted)]'
-                                      : 'text-[var(--text-muted)]'
-                                  }`}
-                                >
-                                  {trimmedContent}
+                            {msg.quoted_message_id && (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  if (quotedMsg) jumpToMessage(quotedMsg.id);
+                                }}
+                                className={`w-full text-left rounded-lg px-2.5 py-1.5 border-l-2 text-xs transition ${
+                                  quotedMsg ? 'cursor-pointer' : 'cursor-default opacity-80'
+                                } ${
+                                  isOut
+                                    ? 'bg-black/15 border-orange-300 text-white/90 hover:bg-black/25'
+                                    : 'bg-[var(--bg-subtle)] border-[var(--primary)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]'
+                                }`}
+                              >
+                                <div className="font-semibold text-[11px] truncate">
+                                  {quotedMsg
+                                    ? quotedMsg.is_from_me
+                                      ? 'Anda'
+                                      : quotedMsg.sender_display_name ||
+                                        quotedMsg.sender_jid.replace(/@.+$/, '')
+                                    : 'Membalas pesan'}
                                 </div>
-                              )}
-                            </div>
+                                <div className="truncate opacity-85">
+                                  {quotedMsg
+                                    ? quotedMsg.content || quotedMsg.filename || '[Media]'
+                                    : 'Pesan sebelumnya tidak dimuat'}
+                                </div>
+                              </button>
+                            )}
                           </div>
-                        );
-                      })()}
+                        )}
 
-                      {/* Media Rendering */}
-                      {mediaSrc && mediaType.includes('once') && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            resetLightboxTransform();
-                            setLightboxMedia({
-                              src: mediaSrc,
-                              downloadSrc,
-                              filename: msg.filename || 'view-once.jpg',
-                            });
-                          }}
-                          className={`flex items-center gap-2.5 px-3 py-2 rounded-md mb-1.5 text-xs font-medium border transition cursor-pointer ${
-                            isOut
-                              ? 'bg-white/10 hover:bg-white/20 border-white/20 text-white'
-                              : 'bg-[var(--accent-soft)] hover:bg-[var(--accent)]/20 border-[var(--accent-border)] text-[var(--accent)]'
-                          }`}
-                        >
-                          <Eye className="h-4 w-4 shrink-0" />
-                          <span>Foto Sekali Lihat — Klik untuk membuka</span>
-                        </button>
-                      )}
-
-                      {mediaSrc &&
-                        !mediaType.includes('once') &&
-                        (mediaType.includes('image') || mediaType === 'sticker') && (
+                        <div className="relative bg-black/15">
                           <CachedImage
                             cacheKey={buildMediaCacheKey(
                               currentUserId,
@@ -2090,174 +2182,266 @@ export function ChatWindow({
                                 filename: msg.filename,
                               });
                             }}
-                            className="max-h-72 rounded-md mb-1.5 cursor-pointer object-contain bg-black/10"
+                            skeletonClassName="w-[300px] sm:w-[340px] max-w-full h-64 bg-black/15 animate-pulse"
+                            className="block w-full max-w-[340px] sm:max-w-[380px] max-h-[460px] h-auto object-contain cursor-pointer"
+                          />
+                          {!hasCaption && (
+                            <div
+                              data-testid="image-overlay-meta"
+                              className="absolute bottom-2 right-2 flex items-center gap-1 rounded-full bg-black/60 backdrop-blur-xs px-2 py-0.5 text-white select-none"
+                            >
+                              {renderMetaFooter(true)}
+                            </div>
+                          )}
+                        </div>
+
+                        {hasCaption && (
+                          <div className="px-3.5 pt-2 pb-2.5 flex flex-wrap items-end justify-between gap-x-3 gap-y-0.5">
+                            <div className="whitespace-pre-wrap min-w-0">
+                              {renderWhatsAppText(msg.content, isOut)}
+                            </div>
+                            <div className="flex items-center justify-end gap-1.5 ml-auto shrink-0 select-none">
+                              {renderMetaFooter(false)}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    ) : (
+                      <div
+                        onContextMenu={(e) => handleMessageContextMenu(e, msg, downloadSrc)}
+                        className={`rounded-2xl px-3.5 py-2 text-[13.8px] leading-[1.45] break-words ${
+                          isOut
+                            ? 'bg-[var(--bubble-out)] text-[var(--bubble-out-fg)] shadow-xs'
+                            : 'bg-[var(--bubble-in)] text-[var(--text-primary)] border border-[var(--bubble-in-border)]'
+                        }`}
+                      >
+                        {showGroupSenderName && (
+                          <div
+                            className="text-xs font-semibold mb-1 truncate"
+                            style={{ color: getSenderColor(msg.sender_jid || senderLabel) }}
+                          >
+                            {senderLabel}
+                          </div>
+                        )}
+
+                        {/* Quoted Reply Preview */}
+                        {msg.quoted_message_id && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              if (quotedMsg) jumpToMessage(quotedMsg.id);
+                            }}
+                            className={`w-full text-left rounded-lg px-2.5 py-1.5 mb-1.5 border-l-2 text-xs transition ${
+                              quotedMsg ? 'cursor-pointer' : 'cursor-default opacity-80'
+                            } ${
+                              isOut
+                                ? 'bg-black/15 border-orange-300 text-white/90 hover:bg-black/25'
+                                : 'bg-[var(--bg-subtle)] border-[var(--primary)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]'
+                            }`}
+                          >
+                            <div className="font-semibold text-[11px] truncate">
+                              {quotedMsg
+                                ? quotedMsg.is_from_me
+                                  ? 'Anda'
+                                  : quotedMsg.sender_display_name ||
+                                    quotedMsg.sender_jid.replace(/@.+$/, '')
+                                : 'Membalas pesan'}
+                            </div>
+                            <div className="truncate opacity-85">
+                              {quotedMsg
+                                ? quotedMsg.content || quotedMsg.filename || '[Media]'
+                                : 'Pesan sebelumnya tidak dimuat'}
+                            </div>
+                          </button>
+                        )}
+
+                        {/* Call Message Card */}
+                        {isCall && (() => {
+                          const isVideoCall = mediaType.includes('video');
+                          const defaultLabel = isOut
+                            ? isVideoCall
+                              ? 'Panggilan video keluar'
+                              : 'Panggilan keluar'
+                            : isVideoCall
+                              ? 'Panggilan video masuk'
+                              : 'Panggilan masuk';
+                          const trimmedContent = (msg.content || '').trim();
+                          const showSubtitle =
+                            trimmedContent.length > 0 &&
+                            trimmedContent.toLowerCase() !== defaultLabel.toLowerCase();
+                          return (
+                            <div
+                              data-testid="call-message-card"
+                              className={`flex items-center gap-2.5 px-3 py-2 rounded-xl mb-1 border ${
+                                isOut
+                                  ? 'bg-white/10 border-white/15 text-white'
+                                  : 'bg-[var(--bg-subtle)] border-[var(--border-default)] text-[var(--text-primary)]'
+                              }`}
+                            >
+                              <div
+                                className={`h-8 w-8 rounded-full flex items-center justify-center shrink-0 ${
+                                  isOut
+                                    ? 'bg-white/15 text-emerald-200'
+                                    : 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+                                }`}
+                              >
+                                {isOut ? (
+                                  <PhoneOutgoing className="h-4 w-4" aria-label="Panggilan keluar" />
+                                ) : (
+                                  <PhoneIncoming className="h-4 w-4" aria-label="Panggilan masuk" />
+                                )}
+                              </div>
+                              <div className="min-w-0 flex-1">
+                                <div className="text-xs font-semibold truncate">{defaultLabel}</div>
+                                {showSubtitle && (
+                                  <div
+                                    className={`text-[11px] truncate ${
+                                      isOut
+                                        ? 'text-[var(--bubble-out-muted)]'
+                                        : 'text-[var(--text-muted)]'
+                                    }`}
+                                  >
+                                    {trimmedContent}
+                                  </div>
+                                )}
+                              </div>
+                            </div>
+                          );
+                        })()}
+
+                        {/* Media Rendering */}
+                        {mediaSrc && mediaType.includes('once') && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              resetLightboxTransform();
+                              setLightboxMedia({
+                                src: mediaSrc,
+                                downloadSrc,
+                                filename: msg.filename || 'view-once.jpg',
+                              });
+                            }}
+                            className={`flex items-center gap-2.5 px-3 py-2 rounded-xl mb-1.5 text-xs font-medium border transition cursor-pointer ${
+                              isOut
+                                ? 'bg-white/10 hover:bg-white/20 border-white/20 text-white'
+                                : 'bg-[var(--accent-soft)] hover:bg-[var(--accent)]/20 border-[var(--accent-border)] text-[var(--accent)]'
+                            }`}
+                          >
+                            <Eye className="h-4 w-4 shrink-0" />
+                            <span>Foto Sekali Lihat — Klik untuk membuka</span>
+                          </button>
+                        )}
+
+                        {isSticker && (
+                          <CachedImage
+                            cacheKey={buildMediaCacheKey(
+                              currentUserId,
+                              activeDevice.gowaDeviceId,
+                              msg.id
+                            )}
+                            src={mediaSrc}
+                            alt={msg.filename || 'sticker'}
+                            onClick={(e) => {
+                              if (selectMode) return;
+                              e.stopPropagation();
+                              resetLightboxTransform();
+                              setLightboxMedia({
+                                messageId: msg.id,
+                                src: mediaSrc,
+                                downloadSrc,
+                                filename: msg.filename,
+                              });
+                            }}
+                            className="max-h-44 rounded-lg mb-1.5 cursor-pointer object-contain"
                           />
                         )}
 
-                      {mediaSrc && !mediaType.includes('once') && mediaType.includes('video') && (
-                        <CachedVideoPlayer
-                          cacheKey={buildMediaCacheKey(
-                            currentUserId,
-                            activeDevice.gowaDeviceId,
-                            msg.id
-                          )}
-                          src={mediaSrc}
-                          filename={msg.filename}
-                          fileLength={msg.file_length}
-                          isOut={isOut}
-                        />
-                      )}
+                        {mediaSrc && !mediaType.includes('once') && mediaType.includes('video') && (
+                          <CachedVideoPlayer
+                            cacheKey={buildMediaCacheKey(
+                              currentUserId,
+                              activeDevice.gowaDeviceId,
+                              msg.id
+                            )}
+                            src={mediaSrc}
+                            filename={msg.filename}
+                            fileLength={msg.file_length}
+                            isOut={isOut}
+                          />
+                        )}
 
-                      {mediaSrc && !mediaType.includes('once') && mediaType.includes('audio') && (
-                        <CachedAudioPlayer
-                          cacheKey={buildMediaCacheKey(
-                            currentUserId,
-                            activeDevice.gowaDeviceId,
-                            msg.id
-                          )}
-                          src={mediaSrc}
-                          isOut={isOut}
-                        />
-                      )}
+                        {mediaSrc && !mediaType.includes('once') && mediaType.includes('audio') && (
+                          <CachedAudioPlayer
+                            cacheKey={buildMediaCacheKey(
+                              currentUserId,
+                              activeDevice.gowaDeviceId,
+                              msg.id
+                            )}
+                            src={mediaSrc}
+                            isOut={isOut}
+                          />
+                        )}
 
-                      {mediaSrc &&
-                        mediaType &&
-                        !mediaType.includes('once') &&
-                        !mediaType.includes('image') &&
-                        mediaType !== 'sticker' &&
-                        !mediaType.includes('video') &&
-                        !mediaType.includes('audio') && (
-                          <a
-                            href={downloadSrc}
-                            download={msg.filename || true}
-                            onClick={(e) => e.stopPropagation()}
-                            className={`flex items-center gap-2.5 p-2.5 rounded-md mb-1.5 transition border ${
-                              isOut
-                                ? 'bg-white/10 hover:bg-white/20 border-white/15'
-                                : 'bg-[var(--bg-subtle)] hover:bg-[var(--bg-hover)] border-[var(--border-default)]'
-                            }`}
-                          >
-                            <FileText
-                              className={`h-5 w-5 shrink-0 ${
-                                isOut ? 'text-orange-300' : 'text-[var(--accent)]'
+                        {mediaSrc &&
+                          mediaType &&
+                          !mediaType.includes('once') &&
+                          !mediaType.includes('image') &&
+                          mediaType !== 'sticker' &&
+                          !mediaType.includes('video') &&
+                          !mediaType.includes('audio') && (
+                            <a
+                              href={downloadSrc}
+                              download={msg.filename || true}
+                              onClick={(e) => e.stopPropagation()}
+                              className={`flex items-center gap-2.5 p-2.5 rounded-xl mb-1.5 transition border ${
+                                isOut
+                                  ? 'bg-white/10 hover:bg-white/20 border-white/15'
+                                  : 'bg-[var(--bg-subtle)] hover:bg-[var(--bg-hover)] border-[var(--border-default)]'
                               }`}
-                            />
-                            <div className="min-w-0 flex-1">
-                              <div className="text-xs font-medium truncate">
-                                {msg.filename || 'Dokumen'}
-                              </div>
-                              {msg.file_length ? (
-                                <div
-                                  className={`text-[10px] tabular-nums ${
-                                    isOut
-                                      ? 'text-[var(--bubble-out-muted)]'
-                                      : 'text-[var(--text-muted)]'
-                                  }`}
-                                >
-                                  {(msg.file_length / 1024).toFixed(1)} KB
+                            >
+                              <FileText
+                                className={`h-5 w-5 shrink-0 ${
+                                  isOut ? 'text-orange-300' : 'text-[var(--accent)]'
+                                }`}
+                              />
+                              <div className="min-w-0 flex-1">
+                                <div className="text-xs font-medium truncate">
+                                  {msg.filename || 'Dokumen'}
                                 </div>
-                              ) : null}
+                                {msg.file_length ? (
+                                  <div
+                                    className={`text-[10px] tabular-nums ${
+                                      isOut
+                                        ? 'text-[var(--bubble-out-muted)]'
+                                        : 'text-[var(--text-muted)]'
+                                    }`}
+                                  >
+                                    {(msg.file_length / 1024).toFixed(1)} KB
+                                  </div>
+                                ) : null}
+                              </div>
+                              <Download className="h-4 w-4 shrink-0 opacity-80" />
+                            </a>
+                          )}
+
+                        {/* Text Content + Inline Footer */}
+                        {hasCaption ? (
+                          <div className="flex flex-wrap items-end justify-between gap-x-3 gap-y-0.5">
+                            <div className="whitespace-pre-wrap min-w-0">
+                              {renderWhatsAppText(msg.content, isOut)}
                             </div>
-                            <Download className="h-4 w-4 shrink-0 opacity-80" />
-                          </a>
+                            <div className="flex items-center justify-end gap-1.5 ml-auto shrink-0 select-none">
+                              {renderMetaFooter(false)}
+                            </div>
+                          </div>
+                        ) : (
+                          <div className="flex items-center justify-end gap-1.5 mt-1 select-none">
+                            {renderMetaFooter(false)}
+                          </div>
                         )}
-
-                      {/* Formatted WhatsApp Text Content */}
-                      {!isCall && msg.content && (
-                        <div className="whitespace-pre-wrap">
-                          {renderWhatsAppText(msg.content, isOut)}
-                        </div>
-                      )}
-
-                      {/* Footer: Agent Tag + Pin Indicator + Time */}
-                      <div className="flex items-center justify-end gap-1.5 mt-1 select-none">
-                        {isPinnedMsg && (
-                          <span
-                            title="Pesan tersemat"
-                            className={`inline-flex items-center ${
-                              isOut ? 'text-amber-200' : 'text-[var(--primary)]'
-                            }`}
-                          >
-                            <Pin className="h-3 w-3" />
-                          </span>
-                        )}
-                        {agent && (
-                          <span
-                            className={`text-[10px] px-1.5 py-0.2 rounded font-medium ${
-                              isOut
-                                ? 'bg-white/15 text-blue-100'
-                                : 'bg-[var(--accent-soft)] text-[var(--accent)]'
-                            }`}
-                          >
-                            {agent.name}
-                          </span>
-                        )}
-                        {(msg.is_edited || msg.edited) && (
-                          <span
-                            className={`text-[10px] italic ${
-                              isOut ? 'text-[var(--bubble-out-muted)]' : 'text-[var(--text-muted)]'
-                            }`}
-                          >
-                            Diedit
-                          </span>
-                        )}
-                        <span
-                          className={`text-[10.5px] tabular-nums ${
-                            isOut ? 'text-[var(--bubble-out-muted)]' : 'text-[var(--text-muted)]'
-                          }`}
-                        >
-                          {formatMessageTime(msg.timestamp)}
-                        </span>
-                        {isOut && (() => {
-                          if (msg.id.startsWith('optimistic-')) {
-                            return (
-                              <Clock
-                                className="h-3 w-3 text-orange-200/80 animate-pulse"
-                                aria-label="Mengirim"
-                              />
-                            );
-                          }
-                          const liveReceipt = receiptMap?.[msg.id];
-                          const rawStatus = String(msg.status ?? msg.ack ?? '').toLowerCase();
-                          const isRead =
-                            liveReceipt === 'read' ||
-                            msg.is_read === true ||
-                            rawStatus === 'read' ||
-                            rawStatus === 'played' ||
-                            rawStatus === '3' ||
-                            rawStatus === '4';
-                          const isDelivered =
-                            liveReceipt === 'delivered' ||
-                            rawStatus === 'delivered' ||
-                            rawStatus === '2';
-                          const isSentOnly =
-                            liveReceipt === 'sent' || rawStatus === 'sent' || rawStatus === '1';
-
-                          if (isRead) {
-                            return (
-                              <CheckCheck
-                                className="h-3.5 w-3.5 text-sky-400"
-                                aria-label="Dibaca"
-                              />
-                            );
-                          }
-                          if (isDelivered || !isSentOnly) {
-                            return (
-                              <CheckCheck
-                                className="h-3.5 w-3.5 text-orange-200/85"
-                                aria-label="Terkirim"
-                              />
-                            );
-                          }
-                          return (
-                            <Check
-                              className="h-3.5 w-3.5 text-orange-200/85"
-                              aria-label="Terkirim ke server"
-                            />
-                          );
-                        })()}
                       </div>
-                    </div>
+                    )}
 
                     {/* Reactions */}
                     {msg.reactions && msg.reactions.length > 0 && (
@@ -2288,7 +2472,7 @@ export function ChatWindow({
           <div key={item.id} className="flex justify-end px-1 py-0.5">
             <div className="max-w-[75%] flex flex-col items-end gap-1">
               <div
-                className={`rounded-lg px-3.5 py-2 text-[13.8px] leading-[1.45] break-words whitespace-pre-wrap bg-[var(--bubble-out)] text-[var(--bubble-out-fg)] shadow-xs ${
+                className={`rounded-2xl px-3.5 py-2 text-[13.8px] leading-[1.45] break-words whitespace-pre-wrap bg-[var(--bubble-out)] text-[var(--bubble-out-fg)] shadow-xs ${
                   item.status === 'failed' ? 'ring-1 ring-rose-500/70' : 'opacity-90'
                 }`}
               >

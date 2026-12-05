@@ -6,10 +6,18 @@ interface CachedImageProps {
   src: string;
   alt: string;
   className?: string;
+  skeletonClassName?: string;
   onClick?: (e: MouseEvent<HTMLImageElement>) => void;
 }
 
-export function CachedImage({ cacheKey, src, alt, className, onClick }: CachedImageProps) {
+export function CachedImage({
+  cacheKey,
+  src,
+  alt,
+  className,
+  skeletonClassName,
+  onClick,
+}: CachedImageProps) {
   const [resolvedSrc, setResolvedSrc] = useState<string | null>(null);
   const objectUrlRef = useRef<string | null>(null);
 
@@ -64,7 +72,12 @@ export function CachedImage({ cacheKey, src, alt, className, onClick }: CachedIm
 
   if (!resolvedSrc) {
     return (
-      <div className="h-44 w-56 max-w-full rounded-md mb-1.5 bg-black/15 animate-pulse" />
+      <div
+        className={
+          skeletonClassName ??
+          'h-44 w-56 max-w-full rounded-md mb-1.5 bg-black/15 animate-pulse'
+        }
+      />
     );
   }
 

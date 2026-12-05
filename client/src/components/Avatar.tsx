@@ -88,10 +88,11 @@ interface AvatarProps {
   deviceId: string;
   jid: string;
   name: string;
-  size?: 'sm' | 'md' | 'lg';
+  size?: 'xs' | 'sm' | 'md' | 'lg';
+  shape?: 'rounded' | 'circle';
 }
 
-export function Avatar({ deviceId, jid, name, size = 'md' }: AvatarProps) {
+export function Avatar({ deviceId, jid, name, size = 'md', shape = 'rounded' }: AvatarProps) {
   const cacheKey = `${deviceId}:${jid}`;
   const [revision, setRevision] = useState(0);
   const [url, setUrl] = useState<string>(() => avatarUrlCache.get(cacheKey) ?? '');
@@ -102,7 +103,14 @@ export function Avatar({ deviceId, jid, name, size = 'md' }: AvatarProps) {
   const isGroup = jid.endsWith('@g.us');
   const isNewsletter = jid.endsWith('@newsletter');
   const sizeClass =
-    size === 'sm' ? 'h-9 w-9 text-xs' : size === 'lg' ? 'h-14 w-14 text-base' : 'h-10 w-10 text-sm';
+    size === 'xs'
+      ? 'h-7 w-7 text-[11px]'
+      : size === 'sm'
+        ? 'h-9 w-9 text-xs'
+        : size === 'lg'
+          ? 'h-14 w-14 text-base'
+          : 'h-10 w-10 text-sm';
+  const shapeClass = shape === 'circle' ? 'rounded-full' : 'rounded-lg';
 
   useEffect(() => {
     const onInvalidate = (): void => {
@@ -188,7 +196,7 @@ export function Avatar({ deviceId, jid, name, size = 'md' }: AvatarProps) {
         alt={name}
         loading="lazy"
         onError={() => setFailed(true)}
-        className={`${sizeClass} shrink-0 rounded-lg object-cover bg-[var(--bg-subtle)] border border-[var(--border-default)]`}
+        className={`${sizeClass} shrink-0 ${shapeClass} object-cover bg-[var(--bg-subtle)] border border-[var(--border-default)]`}
       />
     );
   }
@@ -196,7 +204,7 @@ export function Avatar({ deviceId, jid, name, size = 'md' }: AvatarProps) {
   return (
     <div
       ref={containerRef}
-      className={`${sizeClass} shrink-0 rounded-lg flex items-center justify-center font-semibold text-white select-none`}
+      className={`${sizeClass} shrink-0 ${shapeClass} flex items-center justify-center font-semibold text-white select-none`}
       style={{
         backgroundColor: isGroup ? '#1d4ed8' : isNewsletter ? '#ea580c' : getSenderColor(jid),
       }}

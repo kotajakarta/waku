@@ -336,4 +336,71 @@ describe('ChatWindow', () => {
     expect(previewImg!.style.transform).toMatch(/translate3d\(0(px)?,\s*0(px)?,\s*0(px)?\)/);
     expect(previewImg!.style.transform).toContain('scale(1)');
   });
+
+  it('renders Signal-style full-bleed image bubbles, quick download action, and grouped sender avatars', () => {
+    const group: ChatItem = {
+      jid: '120363999@g.us',
+      name: 'Grup Desain',
+      last_message_time: '2026-11-30T10:05:00Z',
+    };
+    const groupMessages: MessageItem[] = [
+      {
+        id: 'sg-1',
+        chat_jid: group.jid,
+        sender_jid: '628333@s.whatsapp.net',
+        sender_display_name: 'Ap Resmiyet',
+        content: 'Foto mihrab dengan caption',
+        media_type: 'image',
+        filename: 'mihrab.jpg',
+        url: 'https://gowa.internal/mihrab.jpg',
+        timestamp: '2026-11-30T09:00:00Z',
+        is_from_me: false,
+      },
+      {
+        id: 'sg-2',
+        chat_jid: group.jid,
+        sender_jid: '628333@s.whatsapp.net',
+        sender_display_name: 'Ap Resmiyet',
+        content: '',
+        media_type: 'image',
+        filename: 'tanpa-caption.jpg',
+        url: 'https://gowa.internal/tanpa-caption.jpg',
+        timestamp: '2026-11-30T09:01:00Z',
+        is_from_me: false,
+      },
+      {
+        id: 'sg-3',
+        chat_jid: group.jid,
+        sender_jid: '628444@s.whatsapp.net',
+        sender_display_name: 'Ahmet Yusuf',
+        content: 'Apakah desain ini sudah cukup?',
+        timestamp: '2026-11-30T09:02:00Z',
+        is_from_me: false,
+      },
+    ];
+
+    mount(baseProps({ chats: [group], chat: group, messages: groupMessages }));
+
+    const imageBubbles = container.querySelectorAll('[data-testid="media-image-bubble"]');
+    expect(imageBubbles.length).toBe(2);
+
+    // Captioned image should not show overlay timestamp pill; uncaptioned image should
+    const msg1 = container.querySelector('#msg-bubble-sg-1');
+    const msg2 = container.querySelector('#msg-bubble-sg-2');
+    const msg3 = container.querySelector('#msg-bubble-sg-3');
+    expect(msg1?.querySelector('[data-testid="image-overlay-meta"]')).toBeNull();
+    expect(msg2?.querySelector('[data-testid="image-overlay-meta"]')).not.toBeNull();
+
+    // Quick download action is present for media messages and absent for text-only messages
+    expect(msg1?.querySelector('a[aria-label="Unduh media"]')).not.toBeNull();
+    expect(msg2?.querySelector('a[aria-label="Unduh media"]')).not.toBeNull();
+    expect(msg3?.querySelector('a[aria-label="Unduh media"]')).toBeNull();
+
+    // Consecutive messages from the same sender show sender label on first bubble and circle avatar on last bubble
+    expect(msg1?.textContent).toContain('Ap Resmiyet');
+    expect(msg2?.textContent).not.toContain('Ap Resmiyet');
+    expect(msg1?.querySelector('.rounded-full.h-7.w-7')).toBeNull();
+    expect(msg2?.querySelector('.rounded-full.h-7.w-7')).not.toBeNull();
+    expect(msg3?.querySelector('.rounded-full.h-7.w-7')).not.toBeNull();
+  });
 });
