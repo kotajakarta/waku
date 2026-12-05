@@ -335,6 +335,26 @@ describe('ChatWindow', () => {
     });
     expect(previewImg!.style.transform).toMatch(/translate3d\(0(px)?,\s*0(px)?,\s*0(px)?\)/);
     expect(previewImg!.style.transform).toContain('scale(1)');
+
+    // Rotate right (+90deg) and left (-90deg)
+    const rotateRightBtn = container.querySelector(
+      'button[aria-label="Putar gambar ke kanan"]'
+    ) as HTMLButtonElement | null;
+    const rotateLeftBtn = container.querySelector(
+      'button[aria-label="Putar gambar ke kiri"]'
+    ) as HTMLButtonElement | null;
+    expect(rotateRightBtn).not.toBeNull();
+    expect(rotateLeftBtn).not.toBeNull();
+
+    act(() => {
+      rotateRightBtn!.click();
+    });
+    expect(previewImg!.style.transform).toContain('rotate(90deg)');
+
+    act(() => {
+      rotateLeftBtn!.click();
+    });
+    expect(previewImg!.style.transform).toContain('rotate(0deg)');
   });
 
   it('renders Signal-style full-bleed image bubbles, quick download action, and grouped sender avatars', () => {

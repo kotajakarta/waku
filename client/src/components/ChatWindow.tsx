@@ -54,6 +54,7 @@ import {
   Pencil,
   AlertCircle,
   RotateCcw,
+  RotateCw,
   PhoneIncoming,
   PhoneOutgoing,
   Pause,
@@ -251,6 +252,7 @@ export function ChatWindow({
     filename?: string;
   } | null>(null);
   const [lightboxZoom, setLightboxZoom] = useState(1);
+  const [lightboxRotation, setLightboxRotation] = useState(0);
   const [lightboxPan, setLightboxPan] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
   const [isPanningLightbox, setIsPanningLightbox] = useState(false);
   const lightboxViewportRef = useRef<HTMLDivElement | null>(null);
@@ -277,22 +279,31 @@ export function ChatWindow({
       if (vw <= 0 || vh <= 0 || iw <= 0 || ih <= 0) {
         return { x: nextX, y: nextY };
       }
-      const maxX = Math.max(0, (iw * zoom - vw) / 2);
-      const maxY = Math.max(0, (ih * zoom - vh) / 2);
+      const isRotatedQuarter = Math.abs(lightboxRotation) % 180 === 90;
+      const effectiveW = isRotatedQuarter ? ih : iw;
+      const effectiveH = isRotatedQuarter ? iw : ih;
+      const maxX = Math.max(0, (effectiveW * zoom - vw) / 2);
+      const maxY = Math.max(0, (effectiveH * zoom - vh) / 2);
       return {
         x: Math.min(maxX, Math.max(-maxX, nextX)),
         y: Math.min(maxY, Math.max(-maxY, nextY)),
       };
     },
-    []
+    [lightboxRotation]
   );
 
   const resetLightboxTransform = useCallback((): void => {
     setLightboxZoom(1);
+    setLightboxRotation(0);
     setLightboxPan({ x: 0, y: 0 });
     setIsPanningLightbox(false);
     panStartRef.current = null;
     panMovedRef.current = false;
+  }, []);
+
+  const rotateLightbox = useCallback((deltaDeg: number): void => {
+    setLightboxRotation((prev) => prev + deltaDeg);
+    setLightboxPan({ x: 0, y: 0 });
   }, []);
 
   const updateLightboxZoom = useCallback(
@@ -3528,6 +3539,9 @@ export function ChatWindow({
               } else if (e.key === 'Escape') {
                 resetLightboxTransform();
                 setLightboxMedia(null);
+              } else if (e.key === 'r' || e.key === 'R') {
+                e.preventDefault();
+                rotateLightbox(e.shiftKey ? -90 : 90);
               }
             }}
             tabIndex={0}
@@ -3546,6 +3560,24 @@ export function ChatWindow({
                 {lightboxZoom > 1 ? ' · Seret untuk geser' : ''}
               </div>
               <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => rotateLightbox(-90)}
+                  title="Putar kiri 90° (Shift+R)"
+                  aria-label="Putar gambar ke kiri"
+                  className="p-2 rounded-md bg-white/10 hover:bg-white/20 text-white cursor-pointer"
+                >
+                  <RotateCcw className="h-4 w-4" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => rotateLightbox(90)}
+                  title="Putar kanan 90° (R)"
+                  aria-label="Putar gambar ke kanan"
+                  className="p-2 rounded-md bg-white/10 hover:bg-white/20 text-white cursor-pointer"
+                >
+                  <RotateCw className="h-4 w-4" />
+                </button>
                 <button
                   type="button"
                   disabled={lightboxZoom <= 1}
@@ -3635,11 +3667,11 @@ export function ChatWindow({
                   if (lightboxZoom <= 1) {
                     updateLightboxZoom(2);
                   } else {
-                    resetLightboxTransform();
+                    updateLightboxZoom(1);
                   }
                 }}
                 style={{
-                  transform: `translate3d(${lightboxPan.x}px, ${lightboxPan.y}px, 0) scale(${lightboxZoom})`,
+                  transform: `translate3d(${lightboxPan.x}px, ${lightboxPan.y}px, 0) scale(${lightboxZoom}) rotate(${lightboxRotation}deg)`,
                 }}
                 className={`max-h-[82vh] max-w-[88vw] rounded-lg object-contain select-none ${
                   isPanningLightbox
