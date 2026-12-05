@@ -11,6 +11,7 @@ import {
   Users,
   Check,
   UserCheck,
+  Pencil,
 } from 'lucide-react';
 import { api, formatJidLabel } from '../lib/api';
 import type { ChatItem, ContactItem, ContactLabelItem, CrmContactRecord } from '../types/wa';
@@ -50,6 +51,12 @@ export function ContactsCrmModal({
   // New label
   const [newLabelName, setNewLabelName] = useState('');
   const [newLabelColor, setNewLabelColor] = useState(LABEL_COLORS[0]!);
+
+  // Edit label
+  const [editingLabelId, setEditingLabelId] = useState<string | null>(null);
+  const [editLabelName, setEditLabelName] = useState('');
+  const [editLabelColor, setEditLabelColor] = useState(LABEL_COLORS[0]!);
+  const [updatingLabel, setUpdatingLabel] = useState(false);
 
   // New contact
   const [newPhone, setNewPhone] = useState('');
@@ -175,11 +182,54 @@ export function ContactsCrmModal({
     }
   }
 
+  function startEditLabel(label: ContactLabelItem): void {
+    setEditingLabelId(label.id);
+    setEditLabelName(label.name);
+    setEditLabelColor(label.color);
+    setError('');
+    setNotice('');
+  }
+
+  function cancelEditLabel(): void {
+    setEditingLabelId(null);
+    setEditLabelName('');
+    setEditLabelColor(LABEL_COLORS[0]!);
+  }
+
+  async function handleUpdateLabel(e: FormEvent): Promise<void> {
+    e.preventDefault();
+    if (!editingLabelId) return;
+    const trimmedName = editLabelName.trim();
+    if (!trimmedName) {
+      setError('Nama label wajib diisi.');
+      return;
+    }
+    setUpdatingLabel(true);
+    setError('');
+    setNotice('');
+    try {
+      await api.updateLabel(deviceId, editingLabelId, {
+        name: trimmedName,
+        color: editLabelColor,
+      });
+      cancelEditLabel();
+      setNotice('Label berhasil diperbarui.');
+      await loadData();
+      onContactsChanged();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Gagal memperbarui label');
+    } finally {
+      setUpdatingLabel(false);
+    }
+  }
+
   async function handleDeleteLabel(label: ContactLabelItem): Promise<void> {
     if (!window.confirm(`Hapus label "${label.name}"?`)) return;
     await api.deleteLabel(deviceId, label.id);
     if (selectedLabelId === label.id) setSelectedLabelId('');
+    if (editingLabelId === label.id) cancelEditLabel();
     await loadData();
+    onContactsChanged();
   }
 
   async function handleCreateContact(e: FormEvent): Promise<void> {
@@ -275,22 +325,33 @@ export function ContactsCrmModal({
                 className="w-full rounded-md bg-[var(--bg-input)] border border-[var(--border-default)] px-2.5 py-1.5 text-xs outline-none focus:border-[var(--primary)]"
               />
               <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-1.5">
+                <div className="flex items-center gap-1.5 flex-wrap">
                   {LABEL_COLORS.map((c) => (
                     <button
                       key={c}
                       type="button"
                       onClick={() => setNewLabelColor(c)}
+                      aria-label={`Pilih warna ${c}`}
                       className={`h-5 w-5 rounded-full cursor-pointer transition ${
-                        newLabelColor === c ? 'ring-2 ring-offset-1 ring-[var(--text-primary)] scale-110' : ''
+                        newLabelColor.toLowerCase() === c.toLowerCase()
+                          ? 'ring-2 ring-offset-1 ring-[var(--text-primary)] scale-110'
+                          : ''
                       }`}
                       style={{ backgroundColor: c }}
                     />
                   ))}
+                  <input
+                    type="color"
+                    value={newLabelColor}
+                    onChange={(e) => setNewLabelColor(e.target.value)}
+                    title="Pilih warna kustom"
+                    aria-label="Warna kustom label baru"
+                    className="h-5 w-5 rounded-full border border-[var(--border-default)] bg-transparent cursor-pointer p-0"
+                  />
                 </div>
                 <button
                   type="submit"
-                  className="px-2.5 py-1 rounded-md bg-[var(--primary)] hover:bg-[var(--primary-hover)] text-white text-xs font-medium inline-flex items-center gap-1 cursor-pointer"
+                  className="px-2.5 py-1 rounded-md bg-[var(--primary)] hover:bg-[var(--primary-hover)] text-white text-xs font-medium inline-flex items-center gap-1 cursor-pointer shrink-0"
                 >
                   <Plus className="h-3.5 w-3.5" />
                   Tambah
@@ -312,49 +373,130 @@ export function ContactsCrmModal({
                 <span className="tabular-nums text-[11px]">{contacts.length}</span>
               </button>
 
-              {labels.map((label) => (
-                <div
-                  key={label.id}
-                  className={`flex items-center justify-between rounded-md px-3 py-2 text-xs transition ${
-                    selectedLabelId === label.id
-                      ? 'bg-[var(--primary-soft)] text-[var(--primary)] border border-[var(--primary-border)]'
-                      : 'hover:bg-[var(--bg-hover)] text-[var(--text-secondary)]'
-                  }`}
-                >
-                  <button
-                    type="button"
-                    onClick={() => setSelectedLabelId(label.id)}
-                    className="flex items-center gap-2 flex-1 text-left cursor-pointer min-w-0"
+              {labels.map((label) =>
+                editingLabelId === label.id ? (
+                  <form
+                    key={label.id}
+                    onSubmit={handleUpdateLabel}
+                    className="rounded-md bg-[var(--bg-subtle)] border border-[var(--primary-border)] p-2.5 space-y-2"
                   >
-                    <span
-                      className="h-2.5 w-2.5 rounded-full shrink-0"
-                      style={{ backgroundColor: label.color }}
+                    <input
+                      type="text"
+                      required
+                      maxLength={50}
+                      autoFocus
+                      value={editLabelName}
+                      onChange={(e) => setEditLabelName(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Escape') {
+                          e.preventDefault();
+                          cancelEditLabel();
+                        }
+                      }}
+                      aria-label="Edit nama label"
+                      placeholder="Nama label"
+                      className="w-full rounded-md bg-[var(--bg-input)] border border-[var(--border-default)] px-2.5 py-1.5 text-xs outline-none focus:border-[var(--primary)]"
                     />
-                    <span className="font-medium truncate">{label.name}</span>
-                  </button>
-                  <div className="flex items-center gap-1 shrink-0">
-                    <span className="text-[11px] text-[var(--text-muted)] tabular-nums mr-1">
-                      {label.contactCount ?? 0}
-                    </span>
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      {LABEL_COLORS.map((c) => (
+                        <button
+                          key={c}
+                          type="button"
+                          onClick={() => setEditLabelColor(c)}
+                          aria-label={`Pilih warna edit ${c}`}
+                          className={`h-5 w-5 rounded-full cursor-pointer transition ${
+                            editLabelColor.toLowerCase() === c.toLowerCase()
+                              ? 'ring-2 ring-offset-1 ring-[var(--text-primary)] scale-110'
+                              : ''
+                          }`}
+                          style={{ backgroundColor: c }}
+                        />
+                      ))}
+                      <input
+                        type="color"
+                        value={editLabelColor}
+                        onChange={(e) => setEditLabelColor(e.target.value)}
+                        title="Pilih warna kustom"
+                        aria-label="Warna kustom edit label"
+                        className="h-5 w-5 rounded-full border border-[var(--border-default)] bg-transparent cursor-pointer p-0"
+                      />
+                    </div>
+                    <div className="flex items-center justify-end gap-1.5">
+                      <button
+                        type="button"
+                        onClick={cancelEditLabel}
+                        disabled={updatingLabel}
+                        className="px-2 py-1 rounded-md border border-[var(--border-default)] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] text-xs font-medium cursor-pointer disabled:opacity-50"
+                      >
+                        Batal
+                      </button>
+                      <button
+                        type="submit"
+                        disabled={updatingLabel || !editLabelName.trim()}
+                        className="px-2.5 py-1 rounded-md bg-[var(--primary)] hover:bg-[var(--primary-hover)] text-white text-xs font-medium inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                      >
+                        {updatingLabel ? (
+                          <Loader2 className="h-3 w-3 animate-spin" />
+                        ) : (
+                          <Check className="h-3 w-3" />
+                        )}
+                        <span>Simpan</span>
+                      </button>
+                    </div>
+                  </form>
+                ) : (
+                  <div
+                    key={label.id}
+                    className={`flex items-center justify-between rounded-md px-3 py-2 text-xs transition ${
+                      selectedLabelId === label.id
+                        ? 'bg-[var(--primary-soft)] text-[var(--primary)] border border-[var(--primary-border)]'
+                        : 'hover:bg-[var(--bg-hover)] text-[var(--text-secondary)]'
+                    }`}
+                  >
                     <button
                       type="button"
-                      onClick={() => void openExistingPicker(label.id)}
-                      title={`Tambahkan kontak yang ada ke label ${label.name}`}
-                      className="p-1 rounded hover:bg-[var(--primary)]/15 text-[var(--primary)] cursor-pointer"
+                      onClick={() => setSelectedLabelId(label.id)}
+                      className="flex items-center gap-2 flex-1 text-left cursor-pointer min-w-0"
                     >
-                      <UserPlus className="h-3.5 w-3.5" />
+                      <span
+                        className="h-2.5 w-2.5 rounded-full shrink-0"
+                        style={{ backgroundColor: label.color }}
+                      />
+                      <span className="font-medium truncate">{label.name}</span>
                     </button>
-                    <button
-                      type="button"
-                      onClick={() => void handleDeleteLabel(label)}
-                      title="Hapus label"
-                      className="p-1 rounded hover:bg-rose-500/15 text-[var(--text-muted)] hover:text-rose-500 cursor-pointer"
-                    >
-                      <Trash2 className="h-3 w-3" />
-                    </button>
+                    <div className="flex items-center gap-1 shrink-0">
+                      <span className="text-[11px] text-[var(--text-muted)] tabular-nums mr-1">
+                        {label.contactCount ?? 0}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => void openExistingPicker(label.id)}
+                        title={`Tambahkan kontak yang ada ke label ${label.name}`}
+                        className="p-1 rounded hover:bg-[var(--primary)]/15 text-[var(--primary)] cursor-pointer"
+                      >
+                        <UserPlus className="h-3.5 w-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => startEditLabel(label)}
+                        title={`Edit label ${label.name}`}
+                        aria-label={`Edit label ${label.name}`}
+                        className="p-1 rounded hover:bg-[var(--primary)]/15 text-[var(--text-muted)] hover:text-[var(--primary)] cursor-pointer"
+                      >
+                        <Pencil className="h-3 w-3" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleDeleteLabel(label)}
+                        title="Hapus label"
+                        className="p-1 rounded hover:bg-rose-500/15 text-[var(--text-muted)] hover:text-rose-500 cursor-pointer"
+                      >
+                        <Trash2 className="h-3 w-3" />
+                      </button>
+                    </div>
                   </div>
-                </div>
-              ))}
+                )
+              )}
             </div>
           </div>
 

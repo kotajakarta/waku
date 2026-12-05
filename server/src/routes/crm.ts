@@ -15,6 +15,19 @@ const labelSchema = z.object({
     .default('#1d4ed8'),
 });
 
+const updateLabelSchema = z
+  .object({
+    name: z.string().trim().min(1).max(50).optional(),
+    color: z
+      .string()
+      .trim()
+      .regex(/^#[0-9a-fA-F]{6}$/)
+      .optional(),
+  })
+  .refine((data) => data.name !== undefined || data.color !== undefined, {
+    message: 'Minimal nama atau warna label harus diisi',
+  });
+
 const assignContactLabelsSchema = z.object({
   name: z.string().trim().min(1).max(120).optional(),
   notes: z.string().trim().max(500).optional().nullable(),
@@ -136,9 +149,9 @@ export function createCrmRouter(
     '/:deviceId/labels/:labelId',
     requireReadAccess,
     async (req: Request, res: Response): Promise<void> => {
-      const parsed = labelSchema.partial().safeParse(req.body);
+      const parsed = updateLabelSchema.safeParse(req.body);
       if (!parsed.success) {
-        res.status(400).json({ error: 'Invalid label update payload' });
+        res.status(400).json({ error: 'Nama label dan warna hex valid wajib diisi' });
         return;
       }
 
@@ -151,14 +164,31 @@ export function createCrmRouter(
         return;
       }
 
-      const label = await prisma.contactLabel.update({
-        where: { id: labelId },
-        data: {
-          name: parsed.data.name ?? existing.name,
-          color: parsed.data.color ?? existing.color,
-        },
-      });
-      res.json({ label });
+      try {
+        const label = await prisma.contactLabel.update({
+          where: { id: labelId },
+          data: {
+            name: parsed.data.name ?? existing.name,
+            color: parsed.data.color ?? existing.color,
+          },
+          include: { _count: { select: { contacts: true } } },
+        });
+        res.json({
+          label: {
+            id: label.id,
+            name: label.name,
+            color: label.color,
+            contactCount: label._count.contacts,
+          },
+        });
+      } catch (err) {
+        const code = (err as { code?: string } | null)?.code;
+        if (code === 'P2002') {
+          res.status(409).json({ error: 'Label dengan nama tersebut sudah ada' });
+          return;
+        }
+        throw err;
+      }
     }
   );
 

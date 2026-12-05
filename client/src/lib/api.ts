@@ -678,6 +678,20 @@ export const api = {
     });
   },
 
+  async updateLabel(
+    deviceId: string,
+    labelId: string,
+    payload: { name?: string; color?: string }
+  ): Promise<{ label: ContactLabelItem }> {
+    return apiFetch(
+      `/api/wa/${encodeURIComponent(deviceId)}/labels/${encodeURIComponent(labelId)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(payload),
+      }
+    );
+  },
+
   async deleteLabel(deviceId: string, labelId: string): Promise<{ ok: boolean }> {
     return apiFetch(
       `/api/wa/${encodeURIComponent(deviceId)}/labels/${encodeURIComponent(labelId)}`,
