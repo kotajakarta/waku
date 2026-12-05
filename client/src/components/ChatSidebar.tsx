@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type DragEvent, type MouseEvent, type WheelEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent, type MouseEvent } from 'react';
 import {
   Search,
   RefreshCw,
@@ -19,6 +19,8 @@ import {
   Tag,
   Loader2,
   CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
 } from 'lucide-react';
 import type { ChatItem, ContactLabelItem, TypingPresenceState, UserDevice } from '../types/wa';
 import { api, formatChatTime, formatJidLabel, normalizePhoneNumber } from '../lib/api';
@@ -247,6 +249,8 @@ export function ChatSidebar({
   const [labelMembers, setLabelMembers] = useState<Map<string, Set<string>>>(() => new Map());
   const [showAddLabelMenu, setShowAddLabelMenu] = useState(false);
   const [showMoreFilters, setShowMoreFilters] = useState(false);
+  const [canScrollTabsLeft, setCanScrollTabsLeft] = useState(false);
+  const [canScrollTabsRight, setCanScrollTabsRight] = useState(false);
   const [contextMenu, setContextMenu] = useState<ChatContextMenuState | null>(null);
   const tabScrollRef = useRef<HTMLDivElement | null>(null);
   const addLabelRef = useRef<HTMLDivElement | null>(null);
@@ -382,6 +386,16 @@ export function ChatSidebar({
   }
 
   function handleTabDragOver(e: DragEvent<HTMLButtonElement>, targetId: FilterTab): void {
+    const el = tabScrollRef.current;
+    if (el && el.scrollWidth > el.clientWidth) {
+      const rect = el.getBoundingClientRect();
+      const edgeThreshold = 28;
+      if (e.clientX - rect.left < edgeThreshold) {
+        el.scrollLeft -= 12;
+      } else if (rect.right - e.clientX < edgeThreshold) {
+        el.scrollLeft += 12;
+      }
+    }
     if (!draggedTab || draggedTab === targetId) return;
     e.preventDefault();
     e.dataTransfer.dropEffect = 'move';
@@ -415,13 +429,59 @@ export function ChatSidebar({
     setDragOverTab(null);
   }
 
-  function handleTabWheel(e: WheelEvent<HTMLDivElement>): void {
+  const updateTabScrollState = useCallback((): void => {
     const el = tabScrollRef.current;
-    if (!el || el.scrollWidth <= el.clientWidth) return;
-    if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
-      el.scrollLeft += e.deltaY;
+    if (!el) {
+      setCanScrollTabsLeft(false);
+      setCanScrollTabsRight(false);
+      return;
     }
-  }
+    setCanScrollTabsLeft(el.scrollLeft > 2);
+    setCanScrollTabsRight(el.scrollLeft + el.clientWidth < el.scrollWidth - 2);
+  }, []);
+
+  const scrollTabsBy = useCallback((delta: number): void => {
+    const el = tabScrollRef.current;
+    if (!el) return;
+    if (typeof el.scrollBy === 'function') {
+      el.scrollBy({ left: delta, behavior: 'smooth' });
+    } else {
+      el.scrollLeft += delta;
+    }
+    updateTabScrollState();
+  }, [updateTabScrollState]);
+
+  useEffect(() => {
+    const el = tabScrollRef.current;
+    if (!el) return;
+
+    const onWheel = (e: globalThis.WheelEvent): void => {
+      if (el.scrollWidth <= el.clientWidth) return;
+      if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+        e.preventDefault();
+        el.scrollLeft += e.deltaY;
+        updateTabScrollState();
+      }
+    };
+
+    updateTabScrollState();
+    el.addEventListener('scroll', updateTabScrollState, { passive: true });
+    el.addEventListener('wheel', onWheel, { passive: false });
+    window.addEventListener('resize', updateTabScrollState);
+
+    let observer: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      observer = new ResizeObserver(updateTabScrollState);
+      observer.observe(el);
+    }
+
+    return () => {
+      el.removeEventListener('scroll', updateTabScrollState);
+      el.removeEventListener('wheel', onWheel);
+      window.removeEventListener('resize', updateTabScrollState);
+      observer?.disconnect();
+    };
+  }, [updateTabScrollState]);
 
   useEffect(() => {
     if (!contextMenu) return;
@@ -447,6 +507,10 @@ export function ChatSidebar({
       ).length,
     [chats]
   );
+
+  useEffect(() => {
+    updateTabScrollState();
+  }, [visibleBarTabs, unreadTotal, updateTabScrollState]);
 
   const filteredChats = useMemo(() => {
     return chats.filter((chat) => {
@@ -565,10 +629,22 @@ export function ChatSidebar({
         </div>
 
         <div className="flex items-center gap-1 flex-nowrap">
+          {canScrollTabsLeft && (
+            <button
+              type="button"
+              onClick={() => scrollTabsBy(-140)}
+              aria-label="Geser tab ke kiri"
+              title="Geser ke kiri"
+              className="p-1 rounded-md text-[11px] font-medium transition cursor-pointer inline-flex items-center justify-center border bg-[var(--bg-subtle)] text-[var(--text-secondary)] border-transparent hover:border-[var(--border-default)] hover:text-[var(--text-primary)] shrink-0"
+            >
+              <ChevronLeft className="h-3.5 w-3.5" />
+            </button>
+          )}
+
           {/* Scrollable & Reorderable Tabs */}
           <div
             ref={tabScrollRef}
-            onWheel={handleTabWheel}
+            data-testid="chat-filter-tabs-scroll"
             className="flex-1 min-w-0 flex items-center gap-1 flex-nowrap overflow-x-auto no-scrollbar py-0.5"
           >
             {visibleBarTabs.map((tabId) => {
@@ -663,6 +739,18 @@ export function ChatSidebar({
               );
             })}
           </div>
+
+          {canScrollTabsRight && (
+            <button
+              type="button"
+              onClick={() => scrollTabsBy(140)}
+              aria-label="Geser tab ke kanan"
+              title="Geser ke kanan"
+              className="p-1 rounded-md text-[11px] font-medium transition cursor-pointer inline-flex items-center justify-center border bg-[var(--bg-subtle)] text-[var(--text-secondary)] border-transparent hover:border-[var(--border-default)] hover:text-[var(--text-primary)] shrink-0"
+            >
+              <ChevronRight className="h-3.5 w-3.5" />
+            </button>
+          )}
 
           {/* Add Label Tab (+) Button */}
           {activeDevice && (
