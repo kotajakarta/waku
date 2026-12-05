@@ -218,12 +218,50 @@ export function createWaRouter(
       .catch(() => undefined);
   }
 
+  function extractNewsletterEntries(raw: unknown): Array<{
+    id?: string;
+    jid?: string;
+    name?: string;
+    thread_metadata?: { name?: { text?: string } };
+  }> {
+    if (Array.isArray(raw)) {
+      return raw as Array<{
+        id?: string;
+        jid?: string;
+        name?: string;
+        thread_metadata?: { name?: { text?: string } };
+      }>;
+    }
+    if (raw && typeof raw === 'object') {
+      const obj = raw as {
+        data?: unknown;
+        results?: { data?: unknown };
+      };
+      if (Array.isArray(obj.data)) return obj.data as Array<{
+        id?: string;
+        jid?: string;
+        name?: string;
+        thread_metadata?: { name?: { text?: string } };
+      }>;
+      if (obj.results && Array.isArray(obj.results.data)) {
+        return obj.results.data as Array<{
+          id?: string;
+          jid?: string;
+          name?: string;
+          thread_metadata?: { name?: { text?: string } };
+        }>;
+      }
+    }
+    return [];
+  }
+
   function refreshNameDirectory(deviceId: string): Promise<Map<string, string>> {
     const existing = directoryInFlight.get(deviceId);
     if (existing) return existing;
 
     const promise = (async (): Promise<Map<string, string>> => {
-      const names = new Map<string, string>();
+      const prevNames = directoryCache.get(deviceId)?.names;
+      const names = new Map<string, string>(prevNames ? prevNames.entries() : []);
       const [contactsRes, groupsRes, newslettersRes] = await Promise.allSettled([
         gowa.getContacts(deviceId),
         gowa.getGroups(deviceId),
@@ -257,30 +295,25 @@ export function createWaRouter(
       }
 
       if (newslettersRes.status === 'fulfilled') {
-        const data = (
-          newslettersRes.value as {
-            data?: Array<{
-              id?: string;
-              jid?: string;
-              name?: string;
-              thread_metadata?: { name?: { text?: string } };
-            }>;
-          }
-        )?.data;
-        if (Array.isArray(data)) {
-          for (const n of data) {
-            const jid = n.id || n.jid;
-            const name = n.thread_metadata?.name?.text || n.name;
-            if (jid && name) {
-              const clean = normalizeDisplayName(name);
-              if (clean) names.set(jid, clean);
-            }
+        const data = extractNewsletterEntries(newslettersRes.value);
+        for (const n of data) {
+          const jid = n.id || n.jid;
+          const name = n.thread_metadata?.name?.text || n.name;
+          if (jid && name) {
+            const clean = normalizeDisplayName(name);
+            if (clean) names.set(jid, clean);
           }
         }
       }
 
+      const anyFailed =
+        contactsRes.status === 'rejected' ||
+        groupsRes.status === 'rejected' ||
+        newslettersRes.status === 'rejected';
+      const ttlMs = anyFailed ? 15_000 : 5 * 60 * 1000;
+
       directoryCache.set(deviceId, {
-        expiresAt: Date.now() + 5 * 60 * 1000,
+        expiresAt: Date.now() + ttlMs,
         names,
       });
       return names;
@@ -302,18 +335,31 @@ export function createWaRouter(
       return cached.names;
     }
 
-    // Cold cache: wait briefly (max 1.2s) so chats/messages never stall on slow upstream directory
+    // Cold cache: wait up to 3.5s so slower upstream calls (e.g. /user/my/newsletters) resolve on first load
     const refreshPromise = refreshNameDirectory(deviceId);
     let timer: ReturnType<typeof setTimeout> | null = null;
+    let timedOut = false;
     try {
       return await Promise.race([
         refreshPromise,
         new Promise<Map<string, string>>((resolve) => {
-          timer = setTimeout(() => resolve(new Map()), 1200);
+          timer = setTimeout(() => {
+            timedOut = true;
+            resolve(new Map());
+          }, 3500);
         }),
       ]);
     } finally {
       if (timer) clearTimeout(timer);
+      if (timedOut) {
+        void refreshPromise
+          .then((resolved) => {
+            if (resolved.size > 0) {
+              sseHub.broadcast(deviceId, 'chat_update', { event: 'directory_ready' });
+            }
+          })
+          .catch(() => undefined);
+      }
     }
   }
 
@@ -343,6 +389,143 @@ export function createWaRouter(
   router.get('/:deviceId/status', requireReadAccess, async (req: Request, res: Response): Promise<void> => {
     const results = await gowa.getDeviceStatus(req.deviceAccess!.gowaDeviceId);
     res.json({ results });
+  });
+
+  router.get('/:deviceId/statuses', requireReadAccess, async (req: Request, res: Response): Promise<void> => {
+    const deviceId = req.deviceAccess!.gowaDeviceId;
+    const rawHours = req.query.hours !== undefined ? Number(req.query.hours) : 24;
+    const hours = Number.isFinite(rawHours) ? Math.min(Math.max(rawHours, 0), 168) : 24;
+    const rawLimit = req.query.limit !== undefined ? Number(req.query.limit) : 150;
+    const limit = Number.isFinite(rawLimit) ? Math.min(Math.max(Math.floor(rawLimit), 1), 200) : 150;
+
+    const [rawResults, nameDirectory, savedContacts] = await Promise.all([
+      gowa.getChatMessages(deviceId, 'status@broadcast', { limit, offset: 0 }),
+      getNameDirectory(deviceId),
+      prisma.savedContact.findMany({
+        where: { deviceId: req.deviceAccess!.deviceDbId },
+      }),
+    ]);
+
+    const savedMap = new Map(savedContacts.map((c) => [c.jid, c.name]));
+    const cutoffMs = hours > 0 ? Date.now() - hours * 60 * 60 * 1000 : 0;
+
+    const typed = rawResults as { data?: Array<Record<string, unknown>> };
+    const rows = Array.isArray(typed.data) ? typed.data : [];
+
+    interface StatusItemOut {
+      id: string;
+      sender_jid: string;
+      sender_name: string;
+      content: string;
+      timestamp: string;
+      is_from_me: boolean;
+      media_type?: string;
+      filename?: string;
+      has_media: boolean;
+    }
+
+    const groupMap = new Map<
+      string,
+      {
+        sender_jid: string;
+        sender_name: string;
+        latest_timestamp: string;
+        latest_ms: number;
+        is_from_me: boolean;
+        items: Array<StatusItemOut & { _ts: number }>;
+      }
+    >();
+
+    let totalItems = 0;
+
+    for (const msg of rows) {
+      const id = typeof msg.id === 'string' ? msg.id.trim() : '';
+      if (!id) continue;
+
+      const isFromMe = Boolean(msg.is_from_me);
+      const rawSenderJid = typeof msg.sender_jid === 'string' ? msg.sender_jid.trim() : '';
+      const senderJid = rawSenderJid || (isFromMe ? 'me' : '');
+      if (!senderJid) continue;
+
+      const timestamp = typeof msg.timestamp === 'string' ? msg.timestamp : '';
+      const tsMs = timestamp ? new Date(timestamp).getTime() : 0;
+      if (cutoffMs > 0 && tsMs > 0 && tsMs < cutoffMs) {
+        continue;
+      }
+
+      const content = typeof msg.content === 'string' ? msg.content.trim() : '';
+      const mediaType =
+        typeof msg.media_type === 'string' && msg.media_type.trim()
+          ? msg.media_type.trim().toLowerCase()
+          : undefined;
+      const filename =
+        typeof msg.filename === 'string' && msg.filename.trim() ? msg.filename.trim() : undefined;
+      const hasMedia = Boolean(mediaType || (typeof msg.url === 'string' && msg.url.trim()));
+
+      if (!content && !hasMedia) continue;
+
+      const rawDisplay =
+        typeof msg.sender_display_name === 'string'
+          ? normalizeDisplayName(msg.sender_display_name)
+          : '';
+      const senderName = isFromMe
+        ? 'Status Saya'
+        : savedMap.get(senderJid) ||
+          nameDirectory.get(senderJid) ||
+          rawDisplay ||
+          senderJid.replace(/@.+$/, '');
+
+      const item: StatusItemOut & { _ts: number } = {
+        id,
+        sender_jid: senderJid,
+        sender_name: senderName,
+        content,
+        timestamp,
+        is_from_me: isFromMe,
+        media_type: mediaType,
+        filename,
+        has_media: hasMedia,
+        _ts: Number.isNaN(tsMs) ? 0 : tsMs,
+      };
+
+      const existingGroup = groupMap.get(senderJid);
+      if (existingGroup) {
+        existingGroup.items.push(item);
+        if (item._ts > existingGroup.latest_ms) {
+          existingGroup.latest_ms = item._ts;
+          existingGroup.latest_timestamp = timestamp;
+        }
+      } else {
+        groupMap.set(senderJid, {
+          sender_jid: senderJid,
+          sender_name: senderName,
+          latest_timestamp: timestamp,
+          latest_ms: item._ts,
+          is_from_me: isFromMe,
+          items: [item],
+        });
+      }
+      totalItems += 1;
+    }
+
+    const groups = Array.from(groupMap.values())
+      .map((g) => ({
+        sender_jid: g.sender_jid,
+        sender_name: g.sender_name,
+        latest_timestamp: g.latest_timestamp,
+        is_from_me: g.is_from_me,
+        items: g.items
+          .sort((a, b) => a._ts - b._ts)
+          .map(({ _ts: _ignored, ...rest }) => rest),
+      }))
+      .sort((a, b) => {
+        if (a.is_from_me !== b.is_from_me) return a.is_from_me ? -1 : 1;
+        const tA = a.latest_timestamp ? new Date(a.latest_timestamp).getTime() : 0;
+        const tB = b.latest_timestamp ? new Date(b.latest_timestamp).getTime() : 0;
+        return tB - tA;
+      });
+
+    res.json({ groups, totalItems });
   });
 
   router.get('/:deviceId/login/qr', requireReadAccess, async (req: Request, res: Response): Promise<void> => {

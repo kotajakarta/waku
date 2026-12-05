@@ -271,3 +271,23 @@ export interface PinnedMessageRecord {
     username: string;
   };
 }
+
+export interface StatusItemRecord {
+  id: string;
+  sender_jid: string;
+  sender_name: string;
+  content: string;
+  timestamp: string;
+  is_from_me: boolean;
+  media_type?: string;
+  filename?: string;
+  has_media: boolean;
+}
+
+export interface StatusGroupRecord {
+  sender_jid: string;
+  sender_name: string;
+  latest_timestamp: string;
+  is_from_me: boolean;
+  items: StatusItemRecord[];
+}

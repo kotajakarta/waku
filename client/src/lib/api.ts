@@ -16,6 +16,7 @@ import type {
   MessageItem,
   PinnedMessageRecord,
   SenderAgentMap,
+  StatusGroupRecord,
   UserProfile,
 } from '../types/wa';
 
@@ -325,6 +326,19 @@ export const api = {
   // GOWA WhatsApp operations
   async getDeviceStatus(deviceId: string): Promise<{ results: DeviceStatus }> {
     return apiFetch(`/api/wa/${encodeURIComponent(deviceId)}/status`);
+  },
+
+  async getStatuses(
+    deviceId: string,
+    params: { hours?: number; limit?: number } = {}
+  ): Promise<{ groups: StatusGroupRecord[]; totalItems: number }> {
+    const qs = new URLSearchParams();
+    if (params.hours !== undefined) qs.set('hours', String(params.hours));
+    if (params.limit !== undefined) qs.set('limit', String(params.limit));
+    const query = qs.toString();
+    return apiFetch(
+      `/api/wa/${encodeURIComponent(deviceId)}/statuses${query ? `?${query}` : ''}`
+    );
   },
 
   async getLoginQr(

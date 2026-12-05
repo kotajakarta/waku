@@ -27,6 +27,7 @@ import {
   X,
   AlertCircle,
   Database,
+  CircleDashed,
 } from 'lucide-react';
 import { api, formatJidLabel, getStoredToken, setStoredToken } from './lib/api';
 import {
@@ -66,6 +67,7 @@ import { invalidateAvatarCache } from './components/Avatar';
 import { GowaServersModal } from './components/GowaServersModal';
 import { DbSyncModal } from './components/DbSyncModal';
 import { ContactsCrmModal } from './components/ContactsCrmModal';
+import { StatusModal } from './components/StatusModal';
 import { TemplatesModal } from './components/TemplatesModal';
 import { BroadcastModal } from './components/BroadcastModal';
 import { AiCliModal } from './components/AiCliModal';
@@ -108,6 +110,7 @@ export function App() {
   const [showServersModal, setShowServersModal] = useState(false);
   const [showDbSyncModal, setShowDbSyncModal] = useState(false);
   const [showCrmModal, setShowCrmModal] = useState(false);
+  const [showStatusModal, setShowStatusModal] = useState(false);
   const [labelsRefreshKey, setLabelsRefreshKey] = useState(0);
   const [showTemplatesModal, setShowTemplatesModal] = useState(false);
   const [showBroadcastModal, setShowBroadcastModal] = useState(false);
@@ -1363,6 +1366,18 @@ export function App() {
                 <>
                   <button
                     type="button"
+                    onClick={() => setShowStatusModal(true)}
+                    title="Status WhatsApp"
+                    className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-md text-xs font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition cursor-pointer ${
+                      navCollapsed ? 'justify-center' : ''
+                    }`}
+                  >
+                    <CircleDashed className="h-4 w-4 shrink-0 text-emerald-500" />
+                    {!navCollapsed && <span>Status</span>}
+                  </button>
+
+                  <button
+                    type="button"
                     onClick={() => setShowCrmModal(true)}
                     title="Kontak & Label"
                     className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-md text-xs font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition cursor-pointer ${
@@ -1710,6 +1725,14 @@ export function App() {
             void loadSession();
             void fetchChatsAndStatus(false);
           }}
+        />
+      )}
+
+      {showStatusModal && activeDevice && (
+        <StatusModal
+          deviceId={activeDevice.gowaDeviceId}
+          onClose={() => setShowStatusModal(false)}
+          onStartChat={(chat) => setSelectedChat(chat)}
         />
       )}
 

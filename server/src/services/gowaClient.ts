@@ -430,7 +430,7 @@ export function createGowaClient(config: GowaClientConfig): GowaClient {
     },
 
     async getNewsletters(deviceId): Promise<unknown> {
-      return requestJson('/user/my/newsletters', { deviceId, timeoutMs: 10_000 });
+      return requestJson('/user/my/newsletters', { deviceId, timeoutMs: 15_000 });
     },
 
     async getAvatar(deviceId, phone): Promise<unknown> {

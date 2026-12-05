@@ -1031,7 +1031,8 @@ export function ChatSidebar({
                       >
                         {isGroup && <Users className="h-3 w-3 shrink-0 text-[var(--primary)]" />}
                         {isNewsletter && <Radio className="h-3 w-3 shrink-0 text-[var(--accent)]" />}
-                        {chat.last_message || chat.jid.replace(/@.+$/, '')}
+                        {chat.last_message ||
+                          (isNewsletter ? 'Saluran WhatsApp' : chat.jid.replace(/@.+$/, ''))}
                       </span>
                     )}
 
