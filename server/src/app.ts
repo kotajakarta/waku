@@ -53,6 +53,8 @@ export function createApp(deps: AppDependencies): Express {
         directives: {
           'img-src': ["'self'", 'data:', 'blob:'],
           'media-src': ["'self'", 'data:', 'blob:'],
+          'frame-src': ["'self'", 'blob:'],
+          'object-src': ["'self'", 'blob:'],
         },
       },
     })

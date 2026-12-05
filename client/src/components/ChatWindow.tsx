@@ -60,6 +60,7 @@ import {
   Pause,
   Play,
   Square,
+  Maximize2,
 } from 'lucide-react';
 import type {
   ChatItem,
@@ -93,6 +94,12 @@ import { CachedAudioPlayer } from './CachedAudioPlayer';
 import { CachedImage } from './CachedImage';
 import { CachedVideoPlayer } from './CachedVideoPlayer';
 import { EmojiPicker } from './EmojiPicker';
+import {
+  PdfPreviewModal,
+  formatFileSize,
+  isPdfDocument,
+  type PdfPreviewTarget,
+} from './PdfPreviewModal';
 import { ForwardMessageModal } from './ForwardMessageModal';
 
 const QUICK_REACTIONS = ['👍', '❤️', '😂', '😮', '😢', '🙏'];
@@ -251,6 +258,7 @@ export function ChatWindow({
     downloadSrc: string;
     filename?: string;
   } | null>(null);
+  const [pdfPreview, setPdfPreview] = useState<PdfPreviewTarget | null>(null);
   const [lightboxZoom, setLightboxZoom] = useState(1);
   const [lightboxRotation, setLightboxRotation] = useState(0);
   const [lightboxPan, setLightboxPan] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
@@ -2672,7 +2680,104 @@ function resolveQuotedMeta(msg: MessageItem): {
                           !mediaType.includes('image') &&
                           mediaType !== 'sticker' &&
                           !mediaType.includes('video') &&
-                          !mediaType.includes('audio') && (
+                          !mediaType.includes('audio') &&
+                          (isPdfDocument(msg) ? (
+                            <div
+                              onClick={(e) => e.stopPropagation()}
+                              className={`w-[260px] sm:w-[300px] max-w-full rounded-xl overflow-hidden mb-1.5 border ${
+                                isOut
+                                  ? 'bg-white/10 border-white/15'
+                                  : 'bg-[var(--bg-subtle)] border-[var(--border-default)]'
+                              }`}
+                            >
+                              {/* Inline PDF Preview Window */}
+                              <div className="relative h-44 sm:h-48 w-full bg-white overflow-hidden group/pdf">
+                                <iframe
+                                  src={`${mediaSrc}#toolbar=0&navpanes=0&scrollbar=0&view=FitH`}
+                                  title={`Pratinjau ${msg.filename || 'Dokumen.pdf'}`}
+                                  loading="lazy"
+                                  tabIndex={-1}
+                                  className="w-full h-full border-0 pointer-events-none"
+                                />
+                                <button
+                                  type="button"
+                                  aria-label={`Buka pratinjau PDF ${msg.filename || 'Dokumen.pdf'}`}
+                                  onClick={() =>
+                                    setPdfPreview({
+                                      src: mediaSrc,
+                                      downloadSrc,
+                                      filename: msg.filename || 'Dokumen.pdf',
+                                      fileLength: msg.file_length,
+                                    })
+                                  }
+                                  className="absolute inset-0 bg-slate-950/0 hover:bg-slate-950/35 transition flex items-center justify-center cursor-pointer"
+                                >
+                                  <span className="opacity-0 group-hover/pdf:opacity-100 transition inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-slate-900/85 text-white text-[11px] font-medium shadow-lg">
+                                    <Maximize2 className="h-3.5 w-3.5" />
+                                    Buka PDF
+                                  </span>
+                                </button>
+                              </div>
+
+                              {/* PDF Info & Actions Footer */}
+                              <div className="flex items-center gap-2 px-2.5 py-2">
+                                <FileText
+                                  className={`h-4 w-4 shrink-0 ${
+                                    isOut ? 'text-rose-200' : 'text-rose-500'
+                                  }`}
+                                />
+                                <div className="min-w-0 flex-1">
+                                  <div className="text-xs font-medium truncate">
+                                    {msg.filename || 'Dokumen.pdf'}
+                                  </div>
+                                  <div
+                                    className={`text-[10px] tabular-nums ${
+                                      isOut
+                                        ? 'text-[var(--bubble-out-muted)]'
+                                        : 'text-[var(--text-muted)]'
+                                    }`}
+                                  >
+                                    PDF
+                                    {msg.file_length
+                                      ? ` · ${formatFileSize(msg.file_length)}`
+                                      : ''}
+                                  </div>
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setPdfPreview({
+                                      src: mediaSrc,
+                                      downloadSrc,
+                                      filename: msg.filename || 'Dokumen.pdf',
+                                      fileLength: msg.file_length,
+                                    })
+                                  }
+                                  title="Buka di viewer"
+                                  className={`px-2 py-1 rounded-md text-[11px] font-medium cursor-pointer transition shrink-0 ${
+                                    isOut
+                                      ? 'bg-white/15 hover:bg-white/25 text-white'
+                                      : 'bg-[var(--primary)] hover:bg-[var(--primary-hover)] text-white'
+                                  }`}
+                                >
+                                  Buka
+                                </button>
+                                <a
+                                  href={downloadSrc}
+                                  download={msg.filename || 'Dokumen.pdf'}
+                                  title="Unduh PDF"
+                                  aria-label={`Unduh ${msg.filename || 'Dokumen.pdf'}`}
+                                  className={`p-1.5 rounded-md transition shrink-0 ${
+                                    isOut
+                                      ? 'hover:bg-white/20 text-white/90'
+                                      : 'hover:bg-[var(--bg-hover)] text-[var(--text-secondary)]'
+                                  }`}
+                                >
+                                  <Download className="h-3.5 w-3.5" />
+                                </a>
+                              </div>
+                            </div>
+                          ) : (
                             <a
                               href={downloadSrc}
                               download={msg.filename || true}
@@ -2700,13 +2805,13 @@ function resolveQuotedMeta(msg: MessageItem): {
                                         : 'text-[var(--text-muted)]'
                                     }`}
                                   >
-                                    {(msg.file_length / 1024).toFixed(1)} KB
+                                    {formatFileSize(msg.file_length)}
                                   </div>
                                 ) : null}
                               </div>
                               <Download className="h-4 w-4 shrink-0 opacity-80" />
                             </a>
-                          )}
+                          ))}
 
                         {/* Text Content + Inline Footer */}
                         {hasCaption ? (
@@ -3763,6 +3868,16 @@ function resolveQuotedMeta(msg: MessageItem): {
           </div>
         );
       })()}
+
+      {pdfPreview && (
+        <PdfPreviewModal
+          src={pdfPreview.src}
+          downloadSrc={pdfPreview.downloadSrc}
+          filename={pdfPreview.filename}
+          fileLength={pdfPreview.fileLength}
+          onClose={() => setPdfPreview(null)}
+        />
+      )}
     </section>
   );
 }

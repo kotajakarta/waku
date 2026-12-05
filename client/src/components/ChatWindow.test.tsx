@@ -476,4 +476,62 @@ describe('ChatWindow', () => {
     expect(unloadedBubble?.textContent).toContain('Siti');
     expect(unloadedBubble?.textContent).toContain('Pesan sebelumnya tidak dimuat');
   });
+
+  it('renders inline PDF preview and opens popup modal viewer on click while keeping non-PDF docs as download links', () => {
+    const msgs: MessageItem[] = [
+      {
+        id: 'doc-pdf-1',
+        chat_jid: chat.jid,
+        sender_jid: chat.jid,
+        content: 'Silakan dicek laporannya',
+        timestamp: '2026-12-05T10:00:00Z',
+        is_from_me: false,
+        media_type: 'document',
+        filename: 'Laporan_Q4.pdf',
+        file_length: 153600,
+      },
+      {
+        id: 'doc-word-1',
+        chat_jid: chat.jid,
+        sender_jid: chat.jid,
+        content: '',
+        timestamp: '2026-12-05T10:01:00Z',
+        is_from_me: false,
+        media_type: 'document',
+        filename: 'Catatan.docx',
+        file_length: 20480,
+      },
+    ];
+
+    mount(baseProps({ chat, messages: msgs }));
+
+    // PDF bubble has inline iframe preview + download link
+    const pdfBubble = container.querySelector('#msg-bubble-doc-pdf-1');
+    expect(pdfBubble).not.toBeNull();
+    const inlineIframe = pdfBubble!.querySelector<HTMLIFrameElement>('iframe');
+    expect(inlineIframe).not.toBeNull();
+    expect(inlineIframe!.getAttribute('src')).toContain('#toolbar=0');
+    expect(pdfBubble!.querySelector('a[download]')).not.toBeNull();
+
+    // Non-PDF bubble has no iframe, only download link
+    const wordBubble = container.querySelector('#msg-bubble-doc-word-1');
+    expect(wordBubble).not.toBeNull();
+    expect(wordBubble!.querySelector('iframe')).toBeNull();
+    expect(wordBubble!.querySelector('a[download]')).not.toBeNull();
+
+    // Clicking the PDF preview button opens the popup modal viewer
+    const openBtn = pdfBubble!.querySelector<HTMLButtonElement>(
+      'button[aria-label="Buka pratinjau PDF Laporan_Q4.pdf"]'
+    );
+    expect(openBtn).not.toBeNull();
+    act(() => {
+      openBtn!.click();
+    });
+
+    const dialog = container.querySelector('[role="dialog"][aria-label="Pratinjau PDF Laporan_Q4.pdf"]');
+    expect(dialog).not.toBeNull();
+    const modalIframe = dialog!.querySelector<HTMLIFrameElement>('iframe');
+    expect(modalIframe).not.toBeNull();
+    expect(modalIframe!.getAttribute('src')).not.toContain('download=1');
+  });
 });

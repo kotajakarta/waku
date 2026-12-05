@@ -616,6 +616,23 @@ describe('GOWA Proxy, IDOR & SSRF Guards', () => {
     expect(Buffer.from(res.body).toString('utf8')).toBe('%PDF-1.4');
   });
 
+  it('serves PDF media inline with CSP allowing self/blob frames for in-app preview', async () => {
+    const token = await loginAs('admin', 'Admin123!');
+
+    const res = await request(app)
+      .get('/api/wa/dev-main/messages/m-pdf-1/media')
+      .query({
+        phone: '628123456@s.whatsapp.net',
+        filename: 'Laporan_2026.pdf',
+      })
+      .set('Authorization', `Bearer ${token}`);
+
+    expect(res.status).toBe(200);
+    expect(res.headers['content-type']).toContain('application/pdf');
+    expect(res.headers['content-disposition']).toContain('inline;');
+    expect(res.headers['content-security-policy']).toContain("frame-src 'self' blob:");
+  });
+
   it('enriches chat names from GOWA contacts, groups, and newsletters', async () => {
     const token = await loginAs('admin', 'Admin123!');
 
