@@ -187,7 +187,9 @@ export interface BroadcastCampaignRecord {
   minDelaySec: number;
   maxDelaySec: number;
   batchSize: number;
+  batchSizeMax?: number;
   batchPauseSec: number;
+  batchPauseMaxSec?: number;
   useInvisibleChars: boolean;
   useSpintax: boolean;
   appendUniqueSuffix: boolean;

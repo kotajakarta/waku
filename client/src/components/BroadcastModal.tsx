@@ -48,10 +48,12 @@ export function BroadcastModal({ deviceId, canSend, onClose }: BroadcastModalPro
   const [message, setMessage] = useState('');
 
   // Basic & Advanced Anti-Ban Settings
-  const [minDelaySec, setMinDelaySec] = useState(4);
-  const [maxDelaySec, setMaxDelaySec] = useState(9);
-  const [batchSize, setBatchSize] = useState(15);
-  const [batchPauseSec, setBatchPauseSec] = useState(45);
+  const [minDelaySec, setMinDelaySec] = useState(15);
+  const [maxDelaySec, setMaxDelaySec] = useState(40);
+  const [batchSize, setBatchSize] = useState(10);
+  const [batchSizeMax, setBatchSizeMax] = useState(15);
+  const [batchPauseSec, setBatchPauseSec] = useState(300);
+  const [batchPauseMaxSec, setBatchPauseMaxSec] = useState(600);
   const [useInvisibleChars, setUseInvisibleChars] = useState(true);
   const [useSpintax, setUseSpintax] = useState(true);
   const [appendUniqueSuffix, setAppendUniqueSuffix] = useState(false);
@@ -59,9 +61,9 @@ export function BroadcastModal({ deviceId, canSend, onClose }: BroadcastModalPro
   const [validateNumber, setValidateNumber] = useState(true);
   const [simulateTyping, setSimulateTyping] = useState(true);
   const [shuffleRecipients, setShuffleRecipients] = useState(true);
-  const [dailyLimit, setDailyLimit] = useState(150);
+  const [dailyLimit, setDailyLimit] = useState(40);
   const [cooldownHours, setCooldownHours] = useState(24);
-  const [enforceQuietHours, setEnforceQuietHours] = useState(false);
+  const [enforceQuietHours, setEnforceQuietHours] = useState(true);
   const [activeStartHour, setActiveStartHour] = useState(8);
   const [activeEndHour, setActiveEndHour] = useState(20);
 
@@ -165,7 +167,9 @@ export function BroadcastModal({ deviceId, canSend, onClose }: BroadcastModalPro
         minDelaySec,
         maxDelaySec: Math.max(minDelaySec, maxDelaySec),
         batchSize,
+        batchSizeMax: Math.max(batchSize, batchSizeMax),
         batchPauseSec,
+        batchPauseMaxSec: Math.max(batchPauseSec, batchPauseMaxSec),
         useInvisibleChars,
         useSpintax,
         appendUniqueSuffix,
@@ -420,6 +424,12 @@ export function BroadcastModal({ deviceId, canSend, onClose }: BroadcastModalPro
                   placeholder="{Assalamualaikum|Halo|Selamat pagi} {{nama}}, kami menginformasikan..."
                   className="w-full rounded-md bg-[var(--bg-input)] border border-[var(--border-default)] px-3 py-2 text-xs outline-none focus:border-[var(--primary)]"
                 />
+                <div className="mt-1 text-[11px] text-[var(--text-muted)]">
+                  Otomatis ditambahkan di akhir chat:{' '}
+                  <span className="italic text-[var(--text-secondary)]">
+                    &quot;Abaikan atau &apos;Berhenti&apos; menerima pesan seperti ini.&quot;
+                  </span>
+                </div>
               </div>
 
               {/* Anti-Ban Settings (Complete Enterprise Suite) */}
@@ -429,59 +439,85 @@ export function BroadcastModal({ deviceId, canSend, onClose }: BroadcastModalPro
                   <span>Pengaturan Anti-Banned Lanjutan</span>
                 </div>
 
-                {/* Row 1: Delay & Batch */}
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                {/* Row 1: Delay & Batch (Random Range) */}
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                   <div>
                     <label className="block text-[11px] text-[var(--text-secondary)] mb-1">
-                      Jeda Min (detik)
+                      Jeda Min – Max (detik)
                     </label>
-                    <input
-                      type="number"
-                      min={1}
-                      max={120}
-                      value={minDelaySec}
-                      onChange={(e) => setMinDelaySec(Number(e.target.value) || 1)}
-                      className="w-full rounded-md bg-[var(--bg-surface)] border border-[var(--border-default)] px-2.5 py-1.5 text-xs tabular-nums"
-                    />
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        type="number"
+                        min={1}
+                        max={120}
+                        aria-label="Jeda Min (detik)"
+                        value={minDelaySec}
+                        onChange={(e) => setMinDelaySec(Math.max(1, Number(e.target.value) || 1))}
+                        className="w-full rounded-md bg-[var(--bg-surface)] border border-[var(--border-default)] px-2.5 py-1.5 text-xs tabular-nums"
+                      />
+                      <span className="text-xs text-[var(--text-muted)]">–</span>
+                      <input
+                        type="number"
+                        min={1}
+                        max={300}
+                        aria-label="Jeda Max (detik)"
+                        value={maxDelaySec}
+                        onChange={(e) => setMaxDelaySec(Math.max(1, Number(e.target.value) || 1))}
+                        className="w-full rounded-md bg-[var(--bg-surface)] border border-[var(--border-default)] px-2.5 py-1.5 text-xs tabular-nums"
+                      />
+                    </div>
                   </div>
                   <div>
                     <label className="block text-[11px] text-[var(--text-secondary)] mb-1">
-                      Jeda Max (detik)
+                      Istirahat tiap (pesan, acak)
                     </label>
-                    <input
-                      type="number"
-                      min={1}
-                      max={300}
-                      value={maxDelaySec}
-                      onChange={(e) => setMaxDelaySec(Number(e.target.value) || 1)}
-                      className="w-full rounded-md bg-[var(--bg-surface)] border border-[var(--border-default)] px-2.5 py-1.5 text-xs tabular-nums"
-                    />
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        type="number"
+                        min={1}
+                        max={200}
+                        aria-label="Istirahat tiap min (pesan)"
+                        value={batchSize}
+                        onChange={(e) => setBatchSize(Math.max(1, Number(e.target.value) || 1))}
+                        className="w-full rounded-md bg-[var(--bg-surface)] border border-[var(--border-default)] px-2.5 py-1.5 text-xs tabular-nums"
+                      />
+                      <span className="text-xs text-[var(--text-muted)]">–</span>
+                      <input
+                        type="number"
+                        min={1}
+                        max={200}
+                        aria-label="Istirahat tiap max (pesan)"
+                        value={batchSizeMax}
+                        onChange={(e) => setBatchSizeMax(Math.max(1, Number(e.target.value) || 1))}
+                        className="w-full rounded-md bg-[var(--bg-surface)] border border-[var(--border-default)] px-2.5 py-1.5 text-xs tabular-nums"
+                      />
+                    </div>
                   </div>
                   <div>
                     <label className="block text-[11px] text-[var(--text-secondary)] mb-1">
-                      Istirahat tiap (pesan)
+                      Durasi Istirahat (detik, acak)
                     </label>
-                    <input
-                      type="number"
-                      min={1}
-                      max={200}
-                      value={batchSize}
-                      onChange={(e) => setBatchSize(Number(e.target.value) || 10)}
-                      className="w-full rounded-md bg-[var(--bg-surface)] border border-[var(--border-default)] px-2.5 py-1.5 text-xs tabular-nums"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-[11px] text-[var(--text-secondary)] mb-1">
-                      Durasi Istirahat (detik)
-                    </label>
-                    <input
-                      type="number"
-                      min={5}
-                      max={600}
-                      value={batchPauseSec}
-                      onChange={(e) => setBatchPauseSec(Number(e.target.value) || 30)}
-                      className="w-full rounded-md bg-[var(--bg-surface)] border border-[var(--border-default)] px-2.5 py-1.5 text-xs tabular-nums"
-                    />
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        type="number"
+                        min={5}
+                        max={3600}
+                        aria-label="Durasi Istirahat min (detik)"
+                        value={batchPauseSec}
+                        onChange={(e) => setBatchPauseSec(Math.max(5, Number(e.target.value) || 5))}
+                        className="w-full rounded-md bg-[var(--bg-surface)] border border-[var(--border-default)] px-2.5 py-1.5 text-xs tabular-nums"
+                      />
+                      <span className="text-xs text-[var(--text-muted)]">–</span>
+                      <input
+                        type="number"
+                        min={5}
+                        max={3600}
+                        aria-label="Durasi Istirahat max (detik)"
+                        value={batchPauseMaxSec}
+                        onChange={(e) => setBatchPauseMaxSec(Math.max(5, Number(e.target.value) || 5))}
+                        className="w-full rounded-md bg-[var(--bg-surface)] border border-[var(--border-default)] px-2.5 py-1.5 text-xs tabular-nums"
+                      />
+                    </div>
                   </div>
                 </div>
 
@@ -499,6 +535,30 @@ export function BroadcastModal({ deviceId, canSend, onClose }: BroadcastModalPro
                       onChange={(e) => setDailyLimit(Math.max(0, Number(e.target.value) || 0))}
                       className="w-full rounded-md bg-[var(--bg-surface)] border border-[var(--border-default)] px-2.5 py-1.5 text-xs tabular-nums"
                     />
+                    <div className="flex flex-wrap gap-1 mt-1">
+                      <button
+                        type="button"
+                        onClick={() => setDailyLimit(40)}
+                        className={`px-1.5 py-0.5 rounded text-[10px] border transition cursor-pointer ${
+                          dailyLimit >= 30 && dailyLimit <= 50
+                            ? 'bg-[var(--primary)] text-white border-transparent'
+                            : 'bg-[var(--bg-surface)] text-[var(--text-muted)] border-[var(--border-default)]'
+                        }`}
+                      >
+                        Nomor Baru (30–50)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setDailyLimit(120)}
+                        className={`px-1.5 py-0.5 rounded text-[10px] border transition cursor-pointer ${
+                          dailyLimit >= 100 && dailyLimit <= 150
+                            ? 'bg-[var(--primary)] text-white border-transparent'
+                            : 'bg-[var(--bg-surface)] text-[var(--text-muted)] border-[var(--border-default)]'
+                        }`}
+                      >
+                        Nomor Lama (100–150)
+                      </button>
+                    </div>
                   </div>
                   <div>
                     <label className="block text-[11px] text-[var(--text-secondary)] mb-1">
@@ -582,7 +642,11 @@ export function BroadcastModal({ deviceId, canSend, onClose }: BroadcastModalPro
                       checked={enforceQuietHours}
                       onChange={(e) => setEnforceQuietHours(e.target.checked)}
                     />
-                    <span>Batasi hanya pada jam operasional ({activeStartHour}:00–{activeEndHour}:00)</span>
+                    <span>
+                      Batasi hanya pada jam operasional (
+                      {String(activeStartHour).padStart(2, '0')}.00–
+                      {String(activeEndHour).padStart(2, '0')}.00)
+                    </span>
                   </label>
 
                   <label className="flex items-center gap-2 cursor-pointer">

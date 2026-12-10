@@ -269,17 +269,19 @@ const SQLITE_DDL_STATEMENTS: string[] = [
     "name" TEXT NOT NULL,
     "message" TEXT NOT NULL,
     "status" TEXT NOT NULL DEFAULT 'PENDING',
-    "min_delay_sec" INTEGER NOT NULL DEFAULT 4,
-    "max_delay_sec" INTEGER NOT NULL DEFAULT 9,
-    "batch_size" INTEGER NOT NULL DEFAULT 15,
-    "batch_pause_sec" INTEGER NOT NULL DEFAULT 45,
+    "min_delay_sec" INTEGER NOT NULL DEFAULT 15,
+    "max_delay_sec" INTEGER NOT NULL DEFAULT 40,
+    "batch_size" INTEGER NOT NULL DEFAULT 10,
+    "batch_size_max" INTEGER NOT NULL DEFAULT 15,
+    "batch_pause_sec" INTEGER NOT NULL DEFAULT 300,
+    "batch_pause_max_sec" INTEGER NOT NULL DEFAULT 600,
     "use_invisible_chars" BOOLEAN NOT NULL DEFAULT true,
     "use_spintax" BOOLEAN NOT NULL DEFAULT true,
     "append_unique_suffix" BOOLEAN NOT NULL DEFAULT false,
     "validate_number" BOOLEAN NOT NULL DEFAULT true,
     "simulate_typing" BOOLEAN NOT NULL DEFAULT true,
-    "daily_limit" INTEGER NOT NULL DEFAULT 150,
-    "enforce_quiet_hours" BOOLEAN NOT NULL DEFAULT false,
+    "daily_limit" INTEGER NOT NULL DEFAULT 40,
+    "enforce_quiet_hours" BOOLEAN NOT NULL DEFAULT true,
     "active_start_hour" INTEGER NOT NULL DEFAULT 8,
     "active_end_hour" INTEGER NOT NULL DEFAULT 20,
     "cooldown_hours" INTEGER NOT NULL DEFAULT 24,
@@ -433,6 +435,8 @@ const PG_INCREMENTAL_DDL_STATEMENTS: string[] = [
   );`,
   `CREATE UNIQUE INDEX IF NOT EXISTS "sync_tombstones_table_name_record_id_key" ON "sync_tombstones"("table_name", "record_id");`,
   `CREATE INDEX IF NOT EXISTS "sync_tombstones_deleted_at_idx" ON "sync_tombstones"("deleted_at");`,
+  `ALTER TABLE "broadcast_campaigns" ADD COLUMN IF NOT EXISTS "batch_size_max" INTEGER NOT NULL DEFAULT 15;`,
+  `ALTER TABLE "broadcast_campaigns" ADD COLUMN IF NOT EXISTS "batch_pause_max_sec" INTEGER NOT NULL DEFAULT 600;`,
 ];
 
 const PG_FULL_DDL_STATEMENTS: string[] = [
@@ -556,17 +560,19 @@ const PG_FULL_DDL_STATEMENTS: string[] = [
     "name" TEXT NOT NULL,
     "message" TEXT NOT NULL,
     "status" TEXT NOT NULL DEFAULT 'PENDING',
-    "min_delay_sec" INTEGER NOT NULL DEFAULT 4,
-    "max_delay_sec" INTEGER NOT NULL DEFAULT 9,
-    "batch_size" INTEGER NOT NULL DEFAULT 15,
-    "batch_pause_sec" INTEGER NOT NULL DEFAULT 45,
+    "min_delay_sec" INTEGER NOT NULL DEFAULT 15,
+    "max_delay_sec" INTEGER NOT NULL DEFAULT 40,
+    "batch_size" INTEGER NOT NULL DEFAULT 10,
+    "batch_size_max" INTEGER NOT NULL DEFAULT 15,
+    "batch_pause_sec" INTEGER NOT NULL DEFAULT 300,
+    "batch_pause_max_sec" INTEGER NOT NULL DEFAULT 600,
     "use_invisible_chars" BOOLEAN NOT NULL DEFAULT true,
     "use_spintax" BOOLEAN NOT NULL DEFAULT true,
     "append_unique_suffix" BOOLEAN NOT NULL DEFAULT false,
     "validate_number" BOOLEAN NOT NULL DEFAULT true,
     "simulate_typing" BOOLEAN NOT NULL DEFAULT true,
-    "daily_limit" INTEGER NOT NULL DEFAULT 150,
-    "enforce_quiet_hours" BOOLEAN NOT NULL DEFAULT false,
+    "daily_limit" INTEGER NOT NULL DEFAULT 40,
+    "enforce_quiet_hours" BOOLEAN NOT NULL DEFAULT true,
     "active_start_hour" INTEGER NOT NULL DEFAULT 8,
     "active_end_hour" INTEGER NOT NULL DEFAULT 20,
     "cooldown_hours" INTEGER NOT NULL DEFAULT 24,
@@ -671,5 +677,20 @@ export async function initDatabase(prisma: PrismaClient): Promise<void> {
 
   for (const sql of SQLITE_SYNC_DDL_STATEMENTS) {
     await prisma.$executeRawUnsafe(sql);
+  }
+
+  const campaignCols = (await prisma.$queryRawUnsafe(
+    `PRAGMA table_info("broadcast_campaigns");`
+  )) as Array<{ name?: string }>;
+  const colNames = new Set(campaignCols.map((c) => c.name));
+  if (colNames.size > 0 && !colNames.has('batch_size_max')) {
+    await prisma.$executeRawUnsafe(
+      `ALTER TABLE "broadcast_campaigns" ADD COLUMN "batch_size_max" INTEGER NOT NULL DEFAULT 15;`
+    );
+  }
+  if (colNames.size > 0 && !colNames.has('batch_pause_max_sec')) {
+    await prisma.$executeRawUnsafe(
+      `ALTER TABLE "broadcast_campaigns" ADD COLUMN "batch_pause_max_sec" INTEGER NOT NULL DEFAULT 600;`
+    );
   }
 }

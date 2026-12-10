@@ -4,6 +4,7 @@ import type { GowaClient } from './gowaClient.js';
 import type { SseHub } from './sseHub.js';
 
 const ZERO_WIDTH_ALPHABET = ['\u200B', '\u200C', '\u200D', '\uFEFF'];
+export const BROADCAST_OPT_OUT_FOOTER = "Abaikan atau 'Berhenti' menerima pesan seperti ini.";
 
 export interface AntiBanRenderOptions {
   name: string;
@@ -49,6 +50,10 @@ export function renderAntiBanMessage(template: string, opts: AntiBanRenderOption
     result = `${result}\n\n[Ref #${code}]`;
   }
 
+  if (!result.trimEnd().endsWith(BROADCAST_OPT_OUT_FOOTER)) {
+    result = `${result.trimEnd()}\n\n${BROADCAST_OPT_OUT_FOOTER}`;
+  }
+
   if (opts.useInvisibleChars) {
     result = `${result}${buildInvisibleFingerprint(opts.recipientIndex)}`;
   }
@@ -63,6 +68,13 @@ export function computeRandomDelayMs(minSec: number, maxSec: number): number {
   const maxMs = safeMax * 1000;
   if (minMs === maxMs) return minMs;
   return crypto.randomInt(minMs, maxMs + 1);
+}
+
+export function computeRandomBatchSize(minSize: number, maxSize: number): number {
+  const safeMin = Math.max(1, Math.floor(minSize));
+  const safeMax = Math.max(safeMin, Math.floor(maxSize));
+  if (safeMin === safeMax) return safeMin;
+  return crypto.randomInt(safeMin, safeMax + 1);
 }
 
 export function isWithinActiveHours(hour: number, startHour: number, endHour: number): boolean {
@@ -171,6 +183,13 @@ export class BroadcastRunner {
       const blacklistSet = new Set(blacklistedRows.map((b) => b.jid));
 
       let sentInBatch = 0;
+      let currentBatchTarget =
+        campaign.batchSize > 0
+          ? computeRandomBatchSize(
+              campaign.batchSize,
+              Math.max(campaign.batchSize, campaign.batchSizeMax)
+            )
+          : 0;
       let idx = 0;
 
       for (const recipient of campaign.recipients) {
@@ -331,9 +350,14 @@ export class BroadcastRunner {
         sentInBatch += 1;
         const isLast = idx >= campaign.recipients.length;
         if (!isLast) {
-          if (campaign.batchSize > 0 && sentInBatch >= campaign.batchSize) {
+          if (currentBatchTarget > 0 && sentInBatch >= currentBatchTarget) {
             sentInBatch = 0;
-            await sleep(Math.max(1, campaign.batchPauseSec) * 1000);
+            currentBatchTarget = computeRandomBatchSize(
+              campaign.batchSize,
+              Math.max(campaign.batchSize, campaign.batchSizeMax)
+            );
+            const pauseMax = Math.max(campaign.batchPauseSec, campaign.batchPauseMaxSec);
+            await sleep(computeRandomDelayMs(campaign.batchPauseSec, pauseMax));
           } else {
             await sleep(computeRandomDelayMs(campaign.minDelaySec, campaign.maxDelaySec));
           }

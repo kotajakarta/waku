@@ -64,17 +64,19 @@ const createBroadcastSchema = z.object({
       })
     )
     .default([]),
-  minDelaySec: z.number().int().min(1).max(120).default(4),
-  maxDelaySec: z.number().int().min(1).max(300).default(9),
-  batchSize: z.number().int().min(1).max(200).default(15),
-  batchPauseSec: z.number().int().min(5).max(600).default(45),
+  minDelaySec: z.number().int().min(1).max(120).default(15),
+  maxDelaySec: z.number().int().min(1).max(300).default(40),
+  batchSize: z.number().int().min(1).max(200).default(10),
+  batchSizeMax: z.number().int().min(1).max(200).default(15),
+  batchPauseSec: z.number().int().min(5).max(3600).default(300),
+  batchPauseMaxSec: z.number().int().min(5).max(3600).default(600),
   useInvisibleChars: z.boolean().default(true),
   useSpintax: z.boolean().default(true),
   appendUniqueSuffix: z.boolean().default(false),
   validateNumber: z.boolean().default(true),
   simulateTyping: z.boolean().default(true),
-  dailyLimit: z.number().int().min(0).max(5000).default(150),
-  enforceQuietHours: z.boolean().default(false),
+  dailyLimit: z.number().int().min(0).max(5000).default(40),
+  enforceQuietHours: z.boolean().default(true),
   activeStartHour: z.number().int().min(0).max(23).default(8),
   activeEndHour: z.number().int().min(0).max(23).default(20),
   cooldownHours: z.number().int().min(0).max(720).default(24),
@@ -575,6 +577,8 @@ export function createCrmRouter(
         : rawRecipients;
 
       const maxDelay = Math.max(parsed.data.minDelaySec, parsed.data.maxDelaySec);
+      const maxBatchSize = Math.max(parsed.data.batchSize, parsed.data.batchSizeMax);
+      const maxBatchPause = Math.max(parsed.data.batchPauseSec, parsed.data.batchPauseMaxSec);
       const campaign = await prisma.broadcastCampaign.create({
         data: {
           deviceId: deviceDbId,
@@ -585,7 +589,9 @@ export function createCrmRouter(
           minDelaySec: parsed.data.minDelaySec,
           maxDelaySec: maxDelay,
           batchSize: parsed.data.batchSize,
+          batchSizeMax: maxBatchSize,
           batchPauseSec: parsed.data.batchPauseSec,
+          batchPauseMaxSec: maxBatchPause,
           useInvisibleChars: parsed.data.useInvisibleChars,
           useSpintax: parsed.data.useSpintax,
           appendUniqueSuffix: parsed.data.appendUniqueSuffix,
