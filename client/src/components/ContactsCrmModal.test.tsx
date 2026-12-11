@@ -3,7 +3,7 @@ import { describe, it, expect, beforeAll, afterEach, vi } from 'vitest';
 import { act, createElement } from 'react';
 import { createRoot } from 'react-dom/client';
 import { ContactsCrmModal } from './ContactsCrmModal';
-import type { ContactLabelItem } from '../types/wa';
+import type { ContactLabelItem, CrmContactRecord } from '../types/wa';
 
 describe('ContactsCrmModal label editing', () => {
   beforeAll(() => {
@@ -170,6 +170,135 @@ describe('ContactsCrmModal label editing', () => {
     expect(container.querySelector('input[aria-label="Edit nama label"]')).toBeNull();
     const patchCalls = fetchMock.mock.calls.filter(([, init]) => init?.method === 'PATCH');
     expect(patchCalls).toHaveLength(0);
+
+    await act(async () => {
+      root.unmount();
+    });
+  });
+
+  it('allows creating a contact with namaBc and quick-editing namaBc inline in the contact list', async () => {
+    let contactsState: CrmContactRecord[] = [
+      {
+        id: 'c-1',
+        jid: '628111111111@s.whatsapp.net',
+        name: 'Budi - Reseller Bandung',
+        namaBc: null,
+        notes: 'Order rutin',
+        labels: [{ id: 'lbl-1', name: 'Donatur', color: '#10b981' }],
+      },
+    ];
+    const putPayloads: Array<{ url: string; body: Record<string, unknown> }> = [];
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? 'GET';
+
+      if (url.includes('/contacts/') && url.endsWith('/labels') && method === 'PUT') {
+        const body = JSON.parse(String(init?.body ?? '{}')) as {
+          name?: string;
+          namaBc?: string | null;
+          notes?: string | null;
+          labelIds: string[];
+        };
+        putPayloads.push({ url, body });
+        const encodedJid = url.split('/contacts/')[1]?.replace(/\/labels$/, '') ?? '';
+        const jid = decodeURIComponent(encodedJid);
+        const existing = contactsState.find((c) => c.jid === jid);
+        if (existing) {
+          existing.name = body.name ?? existing.name;
+          existing.namaBc = body.namaBc ?? null;
+          existing.notes = body.notes ?? null;
+        } else {
+          contactsState = [
+            ...contactsState,
+            {
+              id: `c-${contactsState.length + 1}`,
+              jid,
+              name: body.name ?? jid,
+              namaBc: body.namaBc ?? null,
+              notes: body.notes ?? null,
+              labels: [],
+            },
+          ];
+        }
+        return new Response(JSON.stringify({ contact: existing ?? contactsState[contactsState.length - 1] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+
+      if (url.includes('/labels') && method === 'GET') {
+        return new Response(
+          JSON.stringify({
+            labels: [{ id: 'lbl-1', name: 'Donatur', color: '#10b981', contactCount: 1 }],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+
+      if (url.includes('/crm/contacts')) {
+        return new Response(JSON.stringify({ contacts: contactsState }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+
+      return new Response(JSON.stringify({}), { status: 200 });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const onContactsChanged = vi.fn();
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+
+    await act(async () => {
+      root.render(
+        createElement(ContactsCrmModal, {
+          deviceId: 'dev-main',
+          onClose: vi.fn(),
+          onStartChat: vi.fn(),
+          onContactsChanged,
+        })
+      );
+    });
+
+    // Quick-edit existing contact to set namaBc
+    const editContactBtn = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Edit kontak Budi - Reseller Bandung"]'
+    );
+    expect(editContactBtn).not.toBeNull();
+
+    await act(async () => {
+      editContactBtn!.click();
+    });
+
+    const editNamaBcInput = container.querySelector<HTMLInputElement>(
+      'input[aria-label="Edit nama broadcast"]'
+    );
+    expect(editNamaBcInput).not.toBeNull();
+
+    const nativeSetter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
+    await act(async () => {
+      nativeSetter?.call(editNamaBcInput, 'Pak Budi Santoso');
+      editNamaBcInput!.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+
+    const editForm = editNamaBcInput!.closest('form');
+    expect(editForm).not.toBeNull();
+    await act(async () => {
+      editForm!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    });
+
+    expect(putPayloads).toHaveLength(1);
+    expect(putPayloads[0]!.body).toEqual({
+      name: 'Budi - Reseller Bandung',
+      namaBc: 'Pak Budi Santoso',
+      notes: 'Order rutin',
+      labelIds: ['lbl-1'],
+    });
+    expect(container.textContent).toContain('BC: Pak Budi Santoso');
+    expect(onContactsChanged).toHaveBeenCalledTimes(1);
 
     await act(async () => {
       root.unmount();

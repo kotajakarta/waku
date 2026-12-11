@@ -740,7 +740,7 @@ export const api = {
   async assignContactLabels(
     deviceId: string,
     jid: string,
-    payload: { name?: string; notes?: string | null; labelIds: string[] }
+    payload: { name?: string; namaBc?: string | null; notes?: string | null; labelIds: string[] }
   ): Promise<{ contact: CrmContactRecord }> {
     return apiFetch(
       `/api/wa/${encodeURIComponent(deviceId)}/contacts/${encodeURIComponent(jid)}/labels`,

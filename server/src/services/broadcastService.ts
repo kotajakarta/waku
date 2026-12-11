@@ -38,7 +38,7 @@ function buildInvisibleFingerprint(index: number): string {
 
 export function renderAntiBanMessage(template: string, opts: AntiBanRenderOptions): string {
   let result = template
-    .replace(/\{\{\s*nama\s*\}\}/gi, opts.name || opts.phone)
+    .replace(/\{\{\s*nama(?:_bc)?\s*\}\}/gi, opts.name || opts.phone)
     .replace(/\{\{\s*nomor\s*\}\}/gi, opts.phone);
 
   if (opts.useSpintax) {

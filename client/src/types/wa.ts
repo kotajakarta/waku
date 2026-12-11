@@ -157,6 +157,7 @@ export interface CrmContactRecord {
   id: string;
   jid: string;
   name: string;
+  namaBc?: string | null;
   notes: string | null;
   labels: ContactLabelItem[];
 }

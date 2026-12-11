@@ -30,6 +30,7 @@ const updateLabelSchema = z
 
 const assignContactLabelsSchema = z.object({
   name: z.string().trim().min(1).max(120).optional(),
+  namaBc: z.string().trim().max(120).optional().nullable(),
   notes: z.string().trim().max(500).optional().nullable(),
   labelIds: z.array(z.string().min(1)).max(20),
 });
@@ -285,6 +286,7 @@ export function createCrmRouter(
           id: c.id,
           jid: c.jid,
           name: c.name,
+          namaBc: c.namaBc ?? null,
           notes: c.notes,
           labels: c.labels.map((cl) => ({
             id: cl.label.id,
@@ -293,7 +295,11 @@ export function createCrmRouter(
           })),
         }))
         .filter((c) =>
-          search ? c.name.toLowerCase().includes(search) || c.jid.toLowerCase().includes(search) : true
+          search
+            ? c.name.toLowerCase().includes(search) ||
+              (c.namaBc ?? '').toLowerCase().includes(search) ||
+              c.jid.toLowerCase().includes(search)
+            : true
         );
 
       res.json({ contacts: list });
@@ -312,17 +318,25 @@ export function createCrmRouter(
 
       const jid = normalizeJid(String(req.params.jid ?? ''));
       const deviceDbId = req.deviceAccess!.deviceDbId;
+      const normalizedNamaBc =
+        parsed.data.namaBc === undefined
+          ? undefined
+          : parsed.data.namaBc && parsed.data.namaBc.trim().length > 0
+            ? parsed.data.namaBc.trim()
+            : null;
 
       const contact = await prisma.savedContact.upsert({
         where: { deviceId_jid: { deviceId: deviceDbId, jid } },
         update: {
           ...(parsed.data.name ? { name: parsed.data.name } : {}),
+          ...(normalizedNamaBc !== undefined ? { namaBc: normalizedNamaBc } : {}),
           ...(parsed.data.notes !== undefined ? { notes: parsed.data.notes } : {}),
         },
         create: {
           deviceId: deviceDbId,
           jid,
           name: parsed.data.name || jid.replace(/@.+$/, ''),
+          namaBc: normalizedNamaBc ?? null,
           notes: parsed.data.notes ?? null,
         },
       });
@@ -353,6 +367,7 @@ export function createCrmRouter(
               id: updated.id,
               jid: updated.jid,
               name: updated.name,
+              namaBc: updated.namaBc ?? null,
               notes: updated.notes,
               labels: updated.labels.map((cl) => ({
                 id: cl.label.id,
@@ -552,18 +567,43 @@ export function createCrmRouter(
           },
         });
         for (const c of labeledContacts) {
-          recipientMap.set(c.jid, { jid: c.jid, name: c.name });
+          recipientMap.set(c.jid, { jid: c.jid, name: c.namaBc?.trim() || c.name });
         }
       }
 
-      for (const item of parsed.data.manualRecipients) {
-        const jid = normalizeJid(item.jid);
-        if (jid) {
-          recipientMap.set(jid, {
-            jid,
-            name: item.name || recipientMap.get(jid)?.name || jid.replace(/@.+$/, ''),
-          });
+      const normalizedManual = parsed.data.manualRecipients
+        .map((item) => ({
+          jid: normalizeJid(item.jid),
+          name: item.name.trim(),
+        }))
+        .filter((item) => Boolean(item.jid));
+
+      const lookupJids = normalizedManual
+        .filter((item) => !item.name && !recipientMap.has(item.jid))
+        .map((item) => item.jid);
+
+      const savedManualMap = new Map<string, string>();
+      if (lookupJids.length > 0) {
+        const matchedSaved = await prisma.savedContact.findMany({
+          where: {
+            deviceId: deviceDbId,
+            jid: { in: lookupJids },
+          },
+        });
+        for (const c of matchedSaved) {
+          savedManualMap.set(c.jid, c.namaBc?.trim() || c.name);
         }
+      }
+
+      for (const item of normalizedManual) {
+        recipientMap.set(item.jid, {
+          jid: item.jid,
+          name:
+            item.name ||
+            recipientMap.get(item.jid)?.name ||
+            savedManualMap.get(item.jid) ||
+            item.jid.replace(/@.+$/, ''),
+        });
       }
 
       const rawRecipients = Array.from(recipientMap.values());

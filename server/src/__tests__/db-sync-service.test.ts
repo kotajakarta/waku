@@ -112,7 +112,12 @@ describe('DbSyncService core engine', () => {
       data: { userId: user.id, deviceId: device.id, canSend: true },
     });
     const contact = await localTracked.savedContact.create({
-      data: { deviceId: device.id, jid: '62812345@s.whatsapp.net', name: 'Pak Budi' },
+      data: {
+        deviceId: device.id,
+        jid: '62812345@s.whatsapp.net',
+        name: 'Pak Budi - Toko',
+        namaBc: 'Bapak Budi',
+      },
     });
     const label = await localTracked.contactLabel.create({
       data: { deviceId: device.id, name: 'VIP', color: '#ff0000' },
@@ -153,6 +158,8 @@ describe('DbSyncService core engine', () => {
 
     expect(await remoteRaw.user.count()).toBe(1);
     expect(await remoteRaw.savedContact.count()).toBe(1);
+    const pushedContact = await remoteRaw.savedContact.findUnique({ where: { id: contact.id } });
+    expect(pushedContact?.namaBc).toBe('Bapak Budi');
     expect(await remoteRaw.savedContactLabel.count()).toBe(1);
     expect(await remoteRaw.messageLog.count()).toBe(1);
     expect(await remoteRaw.broadcastRecipient.count()).toBe(1);
@@ -160,13 +167,18 @@ describe('DbSyncService core engine', () => {
     // Modify contact on remote with newer updatedAt, then PULL
     await remoteRaw.savedContact.update({
       where: { id: contact.id },
-      data: { name: 'Pak Budi Updated', updatedAt: new Date(Date.now() + 60_000) },
+      data: {
+        name: 'Pak Budi Updated',
+        namaBc: 'Bapak Budi Santoso',
+        updatedAt: new Date(Date.now() + 60_000),
+      },
     });
 
     const pullResult = await service.runSync('PULL');
     expect(pullResult.direction).toBe('PULL');
     const updatedLocal = await localRaw.savedContact.findUnique({ where: { id: contact.id } });
     expect(updatedLocal?.name).toBe('Pak Budi Updated');
+    expect(updatedLocal?.namaBc).toBe('Bapak Budi Santoso');
   });
 
   it('enforces Last-Write-Wins so older source rows do not overwrite newer target rows', async () => {

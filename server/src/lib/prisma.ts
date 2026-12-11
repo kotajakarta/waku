@@ -224,6 +224,7 @@ const SQLITE_DDL_STATEMENTS: string[] = [
     "device_id" TEXT NOT NULL,
     "jid" TEXT NOT NULL,
     "name" TEXT NOT NULL,
+    "nama_bc" TEXT,
     "notes" TEXT,
     "created_at" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     "updated_at" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -437,6 +438,7 @@ const PG_INCREMENTAL_DDL_STATEMENTS: string[] = [
   `CREATE INDEX IF NOT EXISTS "sync_tombstones_deleted_at_idx" ON "sync_tombstones"("deleted_at");`,
   `ALTER TABLE "broadcast_campaigns" ADD COLUMN IF NOT EXISTS "batch_size_max" INTEGER NOT NULL DEFAULT 15;`,
   `ALTER TABLE "broadcast_campaigns" ADD COLUMN IF NOT EXISTS "batch_pause_max_sec" INTEGER NOT NULL DEFAULT 600;`,
+  `ALTER TABLE "saved_contacts" ADD COLUMN IF NOT EXISTS "nama_bc" TEXT;`,
 ];
 
 const PG_FULL_DDL_STATEMENTS: string[] = [
@@ -511,6 +513,7 @@ const PG_FULL_DDL_STATEMENTS: string[] = [
     "device_id" TEXT NOT NULL,
     "jid" TEXT NOT NULL,
     "name" TEXT NOT NULL,
+    "nama_bc" TEXT,
     "notes" TEXT,
     "created_at" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
     "updated_at" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -691,6 +694,16 @@ export async function initDatabase(prisma: PrismaClient): Promise<void> {
   if (colNames.size > 0 && !colNames.has('batch_pause_max_sec')) {
     await prisma.$executeRawUnsafe(
       `ALTER TABLE "broadcast_campaigns" ADD COLUMN "batch_pause_max_sec" INTEGER NOT NULL DEFAULT 600;`
+    );
+  }
+
+  const savedContactCols = (await prisma.$queryRawUnsafe(
+    `PRAGMA table_info("saved_contacts");`
+  )) as Array<{ name?: string }>;
+  const savedContactColNames = new Set(savedContactCols.map((c) => c.name));
+  if (savedContactColNames.size > 0 && !savedContactColNames.has('nama_bc')) {
+    await prisma.$executeRawUnsafe(
+      `ALTER TABLE "saved_contacts" ADD COLUMN "nama_bc" TEXT;`
     );
   }
 }

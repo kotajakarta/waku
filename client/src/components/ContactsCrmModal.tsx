@@ -61,9 +61,17 @@ export function ContactsCrmModal({
   // New contact
   const [newPhone, setNewPhone] = useState('');
   const [newName, setNewName] = useState('');
+  const [newNamaBc, setNewNamaBc] = useState('');
   const [newNotes, setNewNotes] = useState('');
   const [newContactLabelIds, setNewContactLabelIds] = useState<string[]>([]);
   const [saving, setSaving] = useState(false);
+
+  // Quick edit contact inline (name, namaBc, notes)
+  const [editingContactJid, setEditingContactJid] = useState<string | null>(null);
+  const [editContactName, setEditContactName] = useState('');
+  const [editContactNamaBc, setEditContactNamaBc] = useState('');
+  const [editContactNotes, setEditContactNotes] = useState('');
+  const [updatingContact, setUpdatingContact] = useState(false);
 
   // Pick existing contacts (GOWA + saved) into active label
   const [pickerOpen, setPickerOpen] = useState(false);
@@ -246,11 +254,13 @@ export function ContactsCrmModal({
       const jid = `${cleaned}@s.whatsapp.net`;
       await api.assignContactLabels(deviceId, jid, {
         name: newName.trim(),
+        namaBc: newNamaBc.trim() || null,
         notes: newNotes.trim() || null,
         labelIds: newContactLabelIds,
       });
       setNewPhone('');
       setNewName('');
+      setNewNamaBc('');
       setNewNotes('');
       setNewContactLabelIds(selectedLabelId ? [selectedLabelId] : []);
       setNotice('Kontak berhasil disimpan.');
@@ -263,6 +273,50 @@ export function ContactsCrmModal({
     }
   }
 
+  function startEditContact(contact: CrmContactRecord): void {
+    setEditingContactJid(contact.jid);
+    setEditContactName(contact.name);
+    setEditContactNamaBc(contact.namaBc ?? '');
+    setEditContactNotes(contact.notes ?? '');
+    setError('');
+    setNotice('');
+  }
+
+  function cancelEditContact(): void {
+    setEditingContactJid(null);
+    setEditContactName('');
+    setEditContactNamaBc('');
+    setEditContactNotes('');
+  }
+
+  async function handleUpdateContact(e: FormEvent, contact: CrmContactRecord): Promise<void> {
+    e.preventDefault();
+    const trimmedName = editContactName.trim();
+    if (!trimmedName) {
+      setError('Nama kontak wajib diisi.');
+      return;
+    }
+    setUpdatingContact(true);
+    setError('');
+    setNotice('');
+    try {
+      await api.assignContactLabels(deviceId, contact.jid, {
+        name: trimmedName,
+        namaBc: editContactNamaBc.trim() || null,
+        notes: editContactNotes.trim() || null,
+        labelIds: contact.labels.map((l) => l.id),
+      });
+      cancelEditContact();
+      setNotice('Kontak berhasil diperbarui.');
+      await loadData();
+      onContactsChanged();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Gagal memperbarui kontak');
+    } finally {
+      setUpdatingContact(false);
+    }
+  }
+
   async function toggleContactLabel(contact: CrmContactRecord, labelId: string): Promise<void> {
     const has = contact.labels.some((l) => l.id === labelId);
     const nextIds = has
@@ -270,6 +324,7 @@ export function ContactsCrmModal({
       : [...contact.labels.map((l) => l.id), labelId];
     await api.assignContactLabels(deviceId, contact.jid, {
       name: contact.name,
+      namaBc: contact.namaBc ?? null,
       notes: contact.notes,
       labelIds: nextIds,
     });
@@ -614,13 +669,22 @@ export function ContactsCrmModal({
                     : 'Tambah / Simpan Kontak Baru'}
                 </span>
               </div>
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                 <input
                   type="text"
                   required
                   value={newName}
                   onChange={(e) => setNewName(e.target.value)}
                   placeholder="Nama kontak"
+                  className="rounded-md bg-[var(--bg-input)] border border-[var(--border-default)] px-2.5 py-1.5 text-xs outline-none focus:border-[var(--primary)]"
+                />
+                <input
+                  type="text"
+                  value={newNamaBc}
+                  onChange={(e) => setNewNamaBc(e.target.value)}
+                  maxLength={120}
+                  aria-label="Nama broadcast kontak baru"
+                  placeholder="Nama broadcast / nama_bc (opsional)"
                   className="rounded-md bg-[var(--bg-input)] border border-[var(--border-default)] px-2.5 py-1.5 text-xs outline-none focus:border-[var(--primary)]"
                 />
                 <input
@@ -682,7 +746,7 @@ export function ContactsCrmModal({
                 type="text"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                placeholder="Cari kontak tersimpan..."
+                placeholder="Cari nama, nama broadcast, atau nomor..."
                 className="w-full rounded-md bg-[var(--bg-subtle)] border border-[var(--border-default)] pl-8 pr-3 py-1.5 text-xs outline-none focus:bg-[var(--bg-input)] focus:border-[var(--primary)]"
               />
             </div>
@@ -696,64 +760,167 @@ export function ContactsCrmModal({
                   Belum ada kontak pada filter ini.
                 </div>
               ) : (
-                contacts.map((c) => (
-                  <div
-                    key={c.id}
-                    className="rounded-lg bg-[var(--bg-subtle)] border border-[var(--border-default)] p-3 flex flex-wrap items-center justify-between gap-2"
-                  >
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center gap-2">
-                        <span className="font-semibold text-xs truncate">{c.name}</span>
-                        <span className="text-[11px] font-mono text-[var(--text-muted)]">
-                          {c.jid.replace(/@.+$/, '')}
-                        </span>
+                contacts.map((c) =>
+                  editingContactJid === c.jid ? (
+                    <form
+                      key={c.id}
+                      onSubmit={(e) => void handleUpdateContact(e, c)}
+                      className="rounded-lg bg-[var(--bg-subtle)] border border-[var(--primary-border)] p-3 space-y-2"
+                    >
+                      <div className="flex items-center justify-between gap-2 text-[11px] text-[var(--text-muted)]">
+                        <span className="font-semibold text-[var(--primary)]">Edit Kontak</span>
+                        <span className="font-mono">{c.jid.replace(/@.+$/, '')}</span>
                       </div>
-                      {c.notes && (
-                        <div className="text-[11px] text-[var(--text-muted)] mt-0.5">{c.notes}</div>
-                      )}
-                      <div className="flex flex-wrap gap-1 mt-2">
-                        {labels.map((l) => {
-                          const assigned = c.labels.some((cl) => cl.id === l.id);
-                          return (
-                            <button
-                              key={l.id}
-                              type="button"
-                              onClick={() => void toggleContactLabel(c, l.id)}
-                              title={assigned ? `Lepas label ${l.name}` : `Pasang label ${l.name}`}
-                              className={`px-2 py-0.5 rounded-full text-[10px] font-medium border transition cursor-pointer ${
-                                assigned
-                                  ? 'text-white border-transparent'
-                                  : 'bg-[var(--bg-surface)] text-[var(--text-muted)] border-[var(--border-default)] opacity-60 hover:opacity-100'
-                              }`}
-                              style={assigned ? { backgroundColor: l.color } : undefined}
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                        <input
+                          type="text"
+                          required
+                          maxLength={120}
+                          value={editContactName}
+                          onChange={(e) => setEditContactName(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Escape') {
+                              e.preventDefault();
+                              cancelEditContact();
+                            }
+                          }}
+                          aria-label="Edit nama kontak"
+                          placeholder="Nama kontak"
+                          className="rounded-md bg-[var(--bg-input)] border border-[var(--border-default)] px-2.5 py-1.5 text-xs outline-none focus:border-[var(--primary)]"
+                        />
+                        <input
+                          type="text"
+                          autoFocus
+                          maxLength={120}
+                          value={editContactNamaBc}
+                          onChange={(e) => setEditContactNamaBc(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Escape') {
+                              e.preventDefault();
+                              cancelEditContact();
+                            }
+                          }}
+                          aria-label="Edit nama broadcast"
+                          placeholder="Nama broadcast / nama_bc (opsional)"
+                          className="rounded-md bg-[var(--bg-input)] border border-[var(--border-default)] px-2.5 py-1.5 text-xs outline-none focus:border-[var(--primary)]"
+                        />
+                        <input
+                          type="text"
+                          maxLength={500}
+                          value={editContactNotes}
+                          onChange={(e) => setEditContactNotes(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Escape') {
+                              e.preventDefault();
+                              cancelEditContact();
+                            }
+                          }}
+                          aria-label="Edit catatan kontak"
+                          placeholder="Catatan (opsional)"
+                          className="rounded-md bg-[var(--bg-input)] border border-[var(--border-default)] px-2.5 py-1.5 text-xs outline-none focus:border-[var(--primary)]"
+                        />
+                      </div>
+                      <div className="flex items-center justify-end gap-1.5">
+                        <button
+                          type="button"
+                          onClick={cancelEditContact}
+                          disabled={updatingContact}
+                          className="px-2.5 py-1 rounded-md border border-[var(--border-default)] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] text-xs font-medium cursor-pointer disabled:opacity-50"
+                        >
+                          Batal
+                        </button>
+                        <button
+                          type="submit"
+                          disabled={updatingContact || !editContactName.trim()}
+                          className="px-2.5 py-1 rounded-md bg-[var(--primary)] hover:bg-[var(--primary-hover)] text-white text-xs font-medium inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                        >
+                          {updatingContact ? (
+                            <Loader2 className="h-3 w-3 animate-spin" />
+                          ) : (
+                            <Check className="h-3 w-3" />
+                          )}
+                          <span>Simpan</span>
+                        </button>
+                      </div>
+                    </form>
+                  ) : (
+                    <div
+                      key={c.id}
+                      className="rounded-lg bg-[var(--bg-subtle)] border border-[var(--border-default)] p-3 flex flex-wrap items-center justify-between gap-2"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-semibold text-xs truncate">{c.name}</span>
+                          {c.namaBc && (
+                            <span
+                              title="Nama asli khusus broadcast (nama_bc)"
+                              className="px-1.5 py-0.5 rounded bg-[var(--primary-soft)] text-[var(--primary)] border border-[var(--primary-border)] text-[10px] font-medium"
                             >
-                              {assigned ? '✓ ' : '+ '}
-                              {l.name}
-                            </button>
-                          );
-                        })}
+                              BC: {c.namaBc}
+                            </span>
+                          )}
+                          <span className="text-[11px] font-mono text-[var(--text-muted)]">
+                            {c.jid.replace(/@.+$/, '')}
+                          </span>
+                        </div>
+                        {c.notes && (
+                          <div className="text-[11px] text-[var(--text-muted)] mt-0.5">{c.notes}</div>
+                        )}
+                        <div className="flex flex-wrap gap-1 mt-2">
+                          {labels.map((l) => {
+                            const assigned = c.labels.some((cl) => cl.id === l.id);
+                            return (
+                              <button
+                                key={l.id}
+                                type="button"
+                                onClick={() => void toggleContactLabel(c, l.id)}
+                                title={assigned ? `Lepas label ${l.name}` : `Pasang label ${l.name}`}
+                                className={`px-2 py-0.5 rounded-full text-[10px] font-medium border transition cursor-pointer ${
+                                  assigned
+                                    ? 'text-white border-transparent'
+                                    : 'bg-[var(--bg-surface)] text-[var(--text-muted)] border-[var(--border-default)] opacity-60 hover:opacity-100'
+                                }`}
+                                style={assigned ? { backgroundColor: l.color } : undefined}
+                              >
+                                {assigned ? '✓ ' : '+ '}
+                                {l.name}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => startEditContact(c)}
+                          title={`Edit kontak & nama broadcast ${c.name}`}
+                          aria-label={`Edit kontak ${c.name}`}
+                          className="p-1.5 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-[var(--primary)] cursor-pointer"
+                        >
+                          <Pencil className="h-3.5 w-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onStartChat({
+                              jid: c.jid,
+                              name: c.name,
+                              last_message_time: new Date().toISOString(),
+                              is_saved_contact: true,
+                              contact_notes: c.notes,
+                            });
+                            onClose();
+                          }}
+                          className="px-2.5 py-1.5 rounded-md bg-[var(--primary)] hover:bg-[var(--primary-hover)] text-white text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
+                        >
+                          <MessageSquare className="h-3.5 w-3.5" />
+                          Chat
+                        </button>
                       </div>
                     </div>
-
-                    <button
-                      type="button"
-                      onClick={() => {
-                        onStartChat({
-                          jid: c.jid,
-                          name: c.name,
-                          last_message_time: new Date().toISOString(),
-                          is_saved_contact: true,
-                          contact_notes: c.notes,
-                        });
-                        onClose();
-                      }}
-                      className="px-2.5 py-1.5 rounded-md bg-[var(--primary)] hover:bg-[var(--primary-hover)] text-white text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer shrink-0"
-                    >
-                      <MessageSquare className="h-3.5 w-3.5" />
-                      Chat
-                    </button>
-                  </div>
-                ))
+                  )
+                )
               )}
             </div>
           </div>
