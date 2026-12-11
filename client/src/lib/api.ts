@@ -1098,6 +1098,7 @@ export const api = {
       useInvisibleChars: boolean;
       useSpintax: boolean;
       appendUniqueSuffix: boolean;
+      appendOptOutFooter: boolean;
       validateNumber: boolean;
       simulateTyping: boolean;
       dailyLimit: number;

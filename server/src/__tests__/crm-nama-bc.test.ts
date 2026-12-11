@@ -4,7 +4,7 @@ import express from 'express';
 import cookieParser from 'cookie-parser';
 import type { PrismaClient } from '@prisma/client';
 import { createCrmRouter } from '../routes/crm.js';
-import { renderAntiBanMessage } from '../services/broadcastService.js';
+import { BROADCAST_OPT_OUT_FOOTER, renderAntiBanMessage } from '../services/broadcastService.js';
 import { signAuthToken } from '../lib/jwt.js';
 import { SseHub } from '../services/sseHub.js';
 import type { GowaClient } from '../services/gowaClient.js';
@@ -30,6 +30,7 @@ interface MockLabel {
 interface CreatedCampaignRecord {
   id: string;
   name: string;
+  appendOptOutFooter?: boolean;
   recipients: Array<{ jid: string; name: string; sapaan?: string | null; status: string }>;
 }
 
@@ -194,12 +195,14 @@ function createTestApp() {
       }: {
         data: {
           name: string;
+          appendOptOutFooter?: boolean;
           recipients: { create: Array<{ jid: string; name: string; sapaan?: string | null; status: string }> };
         };
       }) => {
         const record: CreatedCampaignRecord = {
           id: `camp-${createdCampaigns.length + 1}`,
           name: data.name,
+          appendOptOutFooter: data.appendOptOutFooter,
           recipients: data.recipients.create,
         };
         createdCampaigns.push(record);
@@ -415,5 +418,77 @@ describe('CRM nama_bc (Nama Broadcast) & Broadcast fallback', () => {
     });
     expect(aliasRendered).toContain('Halo Bapak Budi Santoso!');
     expect(aliasRendered).not.toContain('{{nama_bc}}');
+  });
+
+  it('replaces or removes redundant Bapak/Ibu text when contact sapaan is filled, and keeps it when empty', () => {
+    const template = 'Assalamualaikum Bapak/Ibu {{nama}}, semoga Bpk/Ibu selalu sehat.';
+
+    // Sapaan = Bapak -> no "Bapak/Ibu" left and no duplicate "Bapak Bapak"
+    const withBapak = renderAntiBanMessage(template, {
+      name: 'Budi Santoso',
+      sapaan: 'Bapak',
+      phone: '628111111111',
+      useSpintax: false,
+      useInvisibleChars: false,
+      appendUniqueSuffix: false,
+      appendOptOutFooter: false,
+      recipientIndex: 0,
+    });
+    expect(withBapak).toBe('Assalamualaikum Bapak Budi Santoso, semoga Bapak selalu sehat.');
+
+    // Sapaan = Ibu
+    const withIbu = renderAntiBanMessage(template, {
+      name: 'Siti Aminah',
+      sapaan: 'Ibu',
+      phone: '628222222222',
+      useSpintax: false,
+      useInvisibleChars: false,
+      appendUniqueSuffix: false,
+      appendOptOutFooter: false,
+      recipientIndex: 0,
+    });
+    expect(withIbu).toBe('Assalamualaikum Ibu Siti Aminah, semoga Ibu selalu sehat.');
+
+    // Sapaan empty -> keeps Bapak/Ibu intact
+    const withoutSapaan = renderAntiBanMessage(template, {
+      name: 'Andi',
+      sapaan: null,
+      phone: '628333333333',
+      useSpintax: false,
+      useInvisibleChars: false,
+      appendUniqueSuffix: false,
+      appendOptOutFooter: false,
+      recipientIndex: 0,
+    });
+    expect(withoutSapaan).toBe('Assalamualaikum Bapak/Ibu Andi, semoga Bpk/Ibu selalu sehat.');
+  });
+
+  it('makes opt-out footer optional via appendOptOutFooter flag in render and POST /broadcasts', async () => {
+    const withoutFooter = renderAntiBanMessage('Halo {{nama}}', {
+      name: 'Budi',
+      sapaan: 'Bapak',
+      phone: '628111111111',
+      useSpintax: false,
+      useInvisibleChars: false,
+      appendUniqueSuffix: false,
+      appendOptOutFooter: false,
+      recipientIndex: 0,
+    });
+    expect(withoutFooter).toBe('Halo Bapak Budi');
+    expect(withoutFooter).not.toContain(BROADCAST_OPT_OUT_FOOTER);
+
+    const res = await request(app)
+      .post('/api/wa/gowa-1/broadcasts')
+      .set('Authorization', `Bearer ${token}`)
+      .send({
+        name: 'Tanpa Footer',
+        message: 'Halo Bapak/Ibu {{nama}}',
+        labelIds: ['lbl-1'],
+        appendOptOutFooter: false,
+        shuffleRecipients: false,
+      });
+
+    expect(res.status).toBe(201);
+    expect(createdCampaigns[0]!.appendOptOutFooter).toBe(false);
   });
 });

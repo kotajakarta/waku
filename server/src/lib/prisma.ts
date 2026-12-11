@@ -286,6 +286,7 @@ const SQLITE_DDL_STATEMENTS: string[] = [
     "use_invisible_chars" BOOLEAN NOT NULL DEFAULT true,
     "use_spintax" BOOLEAN NOT NULL DEFAULT true,
     "append_unique_suffix" BOOLEAN NOT NULL DEFAULT false,
+    "append_opt_out_footer" BOOLEAN NOT NULL DEFAULT true,
     "validate_number" BOOLEAN NOT NULL DEFAULT true,
     "simulate_typing" BOOLEAN NOT NULL DEFAULT true,
     "daily_limit" INTEGER NOT NULL DEFAULT 40,
@@ -482,6 +483,7 @@ const PG_INCREMENTAL_DDL_STATEMENTS: string[] = [
   `CREATE INDEX IF NOT EXISTS "sync_tombstones_deleted_at_idx" ON "sync_tombstones"("deleted_at");`,
   `ALTER TABLE "broadcast_campaigns" ADD COLUMN IF NOT EXISTS "batch_size_max" INTEGER NOT NULL DEFAULT 15;`,
   `ALTER TABLE "broadcast_campaigns" ADD COLUMN IF NOT EXISTS "batch_pause_max_sec" INTEGER NOT NULL DEFAULT 600;`,
+  `ALTER TABLE "broadcast_campaigns" ADD COLUMN IF NOT EXISTS "append_opt_out_footer" BOOLEAN NOT NULL DEFAULT true;`,
   `ALTER TABLE "saved_contacts" ADD COLUMN IF NOT EXISTS "nama_bc" TEXT;`,
   `ALTER TABLE "saved_contacts" ADD COLUMN IF NOT EXISTS "sapaan" TEXT;`,
   `ALTER TABLE "broadcast_recipients" ADD COLUMN IF NOT EXISTS "sapaan" TEXT;`,
@@ -657,6 +659,7 @@ const PG_FULL_DDL_STATEMENTS: string[] = [
     "use_invisible_chars" BOOLEAN NOT NULL DEFAULT true,
     "use_spintax" BOOLEAN NOT NULL DEFAULT true,
     "append_unique_suffix" BOOLEAN NOT NULL DEFAULT false,
+    "append_opt_out_footer" BOOLEAN NOT NULL DEFAULT true,
     "validate_number" BOOLEAN NOT NULL DEFAULT true,
     "simulate_typing" BOOLEAN NOT NULL DEFAULT true,
     "daily_limit" INTEGER NOT NULL DEFAULT 40,
@@ -780,6 +783,11 @@ export async function initDatabase(prisma: PrismaClient): Promise<void> {
   if (colNames.size > 0 && !colNames.has('batch_pause_max_sec')) {
     await prisma.$executeRawUnsafe(
       `ALTER TABLE "broadcast_campaigns" ADD COLUMN "batch_pause_max_sec" INTEGER NOT NULL DEFAULT 600;`
+    );
+  }
+  if (colNames.size > 0 && !colNames.has('append_opt_out_footer')) {
+    await prisma.$executeRawUnsafe(
+      `ALTER TABLE "broadcast_campaigns" ADD COLUMN "append_opt_out_footer" BOOLEAN NOT NULL DEFAULT true;`
     );
   }
 

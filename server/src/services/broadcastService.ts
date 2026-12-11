@@ -13,6 +13,7 @@ export interface AntiBanRenderOptions {
   useSpintax: boolean;
   useInvisibleChars: boolean;
   appendUniqueSuffix: boolean;
+  appendOptOutFooter?: boolean;
   recipientIndex: number;
 }
 
@@ -49,7 +50,19 @@ export function renderAntiBanMessage(template: string, opts: AntiBanRenderOption
     effectiveName = alreadyPrefixed ? trimmedName : `${sapaan} ${trimmedName}`;
   }
 
-  let result = template
+  let result = template;
+  if (sapaan) {
+    // Jika kontak punya sapaan (Bapak/Ibu), hilangkan "Bapak/Ibu" tepat sebelum {{nama}}/{{nama_bc}}/{{sapaan}}
+    // agar tidak dobel, lalu ganti sisa "Bapak/Ibu" di isi pesan dengan sapaan spesifik kontak.
+    result = result
+      .replace(
+        /\b(?:bapak|bpk\.?)\s*\/\s*ibu\s+(?=\{\{\s*(?:sapaan|nama(?:_bc)?)\s*\}\})/gi,
+        ''
+      )
+      .replace(/\b(?:bapak|bpk\.?)\s*\/\s*ibu\b/gi, sapaan);
+  }
+
+  result = result
     .replace(/\{\{\s*sapaan\s*\}\}/gi, sapaan)
     .replace(/\{\{\s*nama(?:_bc)?\s*\}\}/gi, effectiveName)
     .replace(/\{\{\s*nomor\s*\}\}/gi, opts.phone);
@@ -67,7 +80,7 @@ export function renderAntiBanMessage(template: string, opts: AntiBanRenderOption
     result = `${result}\n\n[Ref #${code}]`;
   }
 
-  if (!result.trimEnd().endsWith(BROADCAST_OPT_OUT_FOOTER)) {
+  if (opts.appendOptOutFooter !== false && !result.trimEnd().endsWith(BROADCAST_OPT_OUT_FOOTER)) {
     result = `${result.trimEnd()}\n\n${BROADCAST_OPT_OUT_FOOTER}`;
   }
 
@@ -301,6 +314,7 @@ export class BroadcastRunner {
           useSpintax: campaign.useSpintax,
           useInvisibleChars: campaign.useInvisibleChars,
           appendUniqueSuffix: campaign.appendUniqueSuffix,
+          appendOptOutFooter: campaign.appendOptOutFooter,
           recipientIndex: idx,
         });
         idx += 1;

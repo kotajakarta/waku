@@ -199,6 +199,7 @@ model BroadcastCampaign {
   useInvisibleChars  Boolean              @default(true) @map("use_invisible_chars")
   useSpintax         Boolean              @default(true) @map("use_spintax")
   appendUniqueSuffix Boolean              @default(false) @map("append_unique_suffix")
+  appendOptOutFooter Boolean              @default(true) @map("append_opt_out_footer")
   validateNumber     Boolean              @default(true) @map("validate_number")
   simulateTyping     Boolean              @default(true) @map("simulate_typing")
   dailyLimit         Int                  @default(40) @map("daily_limit")

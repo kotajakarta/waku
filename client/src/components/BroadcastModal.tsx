@@ -57,6 +57,7 @@ export function BroadcastModal({ deviceId, canSend, onClose }: BroadcastModalPro
   const [useInvisibleChars, setUseInvisibleChars] = useState(true);
   const [useSpintax, setUseSpintax] = useState(true);
   const [appendUniqueSuffix, setAppendUniqueSuffix] = useState(false);
+  const [appendOptOutFooter, setAppendOptOutFooter] = useState(true);
 
   const [validateNumber, setValidateNumber] = useState(true);
   const [simulateTyping, setSimulateTyping] = useState(true);
@@ -173,6 +174,7 @@ export function BroadcastModal({ deviceId, canSend, onClose }: BroadcastModalPro
         useInvisibleChars,
         useSpintax,
         appendUniqueSuffix,
+        appendOptOutFooter,
         validateNumber,
         simulateTyping,
         dailyLimit,
@@ -424,18 +426,24 @@ export function BroadcastModal({ deviceId, canSend, onClose }: BroadcastModalPro
                   placeholder="{Assalamualaikum|Halo|Selamat pagi} {{nama}}, kami menginformasikan..."
                   className="w-full rounded-md bg-[var(--bg-input)] border border-[var(--border-default)] px-3 py-2 text-xs outline-none focus:border-[var(--primary)]"
                 />
-                <div className="mt-1 space-y-0.5 text-[11px] text-[var(--text-muted)]">
+                <div className="mt-1.5 space-y-1.5 text-[11px] text-[var(--text-muted)]">
                   <div>
                     Variabel <span className="font-mono text-[var(--text-secondary)]">{'{{nama}}'}</span>{' '}
-                    otomatis memakai <span className="font-medium text-[var(--text-secondary)]">Sapaan (Bapak/Ibu) + Nama Broadcast (nama_bc)</span> jika diisi, lalu fallback ke nama kontak. Tersedia juga{' '}
-                    <span className="font-mono text-[var(--text-secondary)]">{'{{sapaan}}'}</span> secara terpisah.
+                    otomatis memakai <span className="font-medium text-[var(--text-secondary)]">Sapaan (Bapak/Ibu) + Nama Broadcast (nama_bc)</span> jika diisi (teks <span className="font-mono">Bapak/Ibu</span> otomatis disesuaikan agar tidak dobel), lalu fallback ke nama kontak.
                   </div>
-                  <div>
-                    Otomatis ditambahkan di akhir chat:{' '}
-                    <span className="italic text-[var(--text-secondary)]">
-                      &quot;Abaikan atau &apos;Berhenti&apos; menerima pesan seperti ini.&quot;
+                  <label className="flex items-center gap-2 cursor-pointer text-[var(--text-primary)]">
+                    <input
+                      type="checkbox"
+                      checked={appendOptOutFooter}
+                      onChange={(e) => setAppendOptOutFooter(e.target.checked)}
+                    />
+                    <span>
+                      Tambahkan teks opt-out di akhir pesan:{' '}
+                      <span className="italic text-[var(--text-secondary)]">
+                        &quot;Abaikan atau &apos;Berhenti&apos; menerima pesan seperti ini.&quot;
+                      </span>
                     </span>
-                  </div>
+                  </label>
                 </div>
               </div>
 
