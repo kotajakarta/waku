@@ -129,6 +129,7 @@ model SavedContact {
   deviceId  String   @map("device_id")
   jid       String
   name      String
+  sapaan    String?  @map("sapaan")
   namaBc    String?  @map("nama_bc")
   notes     String?
   createdAt DateTime @default(now()) @map("created_at")
@@ -230,6 +231,7 @@ model BroadcastRecipient {
   campaignId      String    @map("campaign_id")
   jid             String
   name            String
+  sapaan          String?   @map("sapaan")
   status          String    @default("PENDING")
   renderedMessage String?   @map("rendered_message")
   errorMessage    String?   @map("error_message")

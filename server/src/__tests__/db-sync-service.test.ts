@@ -116,7 +116,8 @@ describe('DbSyncService core engine', () => {
         deviceId: device.id,
         jid: '62812345@s.whatsapp.net',
         name: 'Pak Budi - Toko',
-        namaBc: 'Bapak Budi',
+        sapaan: 'Bapak',
+        namaBc: 'Budi',
       },
     });
     const label = await localTracked.contactLabel.create({
@@ -159,7 +160,8 @@ describe('DbSyncService core engine', () => {
     expect(await remoteRaw.user.count()).toBe(1);
     expect(await remoteRaw.savedContact.count()).toBe(1);
     const pushedContact = await remoteRaw.savedContact.findUnique({ where: { id: contact.id } });
-    expect(pushedContact?.namaBc).toBe('Bapak Budi');
+    expect(pushedContact?.sapaan).toBe('Bapak');
+    expect(pushedContact?.namaBc).toBe('Budi');
     expect(await remoteRaw.savedContactLabel.count()).toBe(1);
     expect(await remoteRaw.messageLog.count()).toBe(1);
     expect(await remoteRaw.broadcastRecipient.count()).toBe(1);
@@ -169,7 +171,8 @@ describe('DbSyncService core engine', () => {
       where: { id: contact.id },
       data: {
         name: 'Pak Budi Updated',
-        namaBc: 'Bapak Budi Santoso',
+        sapaan: 'Ibu',
+        namaBc: 'Budi Santoso',
         updatedAt: new Date(Date.now() + 60_000),
       },
     });
@@ -178,7 +181,8 @@ describe('DbSyncService core engine', () => {
     expect(pullResult.direction).toBe('PULL');
     const updatedLocal = await localRaw.savedContact.findUnique({ where: { id: contact.id } });
     expect(updatedLocal?.name).toBe('Pak Budi Updated');
-    expect(updatedLocal?.namaBc).toBe('Bapak Budi Santoso');
+    expect(updatedLocal?.sapaan).toBe('Ibu');
+    expect(updatedLocal?.namaBc).toBe('Budi Santoso');
   });
 
   it('enforces Last-Write-Wins so older source rows do not overwrite newer target rows', async () => {

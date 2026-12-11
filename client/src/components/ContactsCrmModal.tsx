@@ -14,7 +14,13 @@ import {
   Pencil,
 } from 'lucide-react';
 import { api, formatJidLabel } from '../lib/api';
-import type { ChatItem, ContactItem, ContactLabelItem, CrmContactRecord } from '../types/wa';
+import type {
+  ChatItem,
+  ContactItem,
+  ContactLabelItem,
+  ContactSapaan,
+  CrmContactRecord,
+} from '../types/wa';
 
 const LABEL_COLORS = [
   '#1d4ed8',
@@ -61,14 +67,16 @@ export function ContactsCrmModal({
   // New contact
   const [newPhone, setNewPhone] = useState('');
   const [newName, setNewName] = useState('');
+  const [newSapaan, setNewSapaan] = useState<'' | ContactSapaan>('');
   const [newNamaBc, setNewNamaBc] = useState('');
   const [newNotes, setNewNotes] = useState('');
   const [newContactLabelIds, setNewContactLabelIds] = useState<string[]>([]);
   const [saving, setSaving] = useState(false);
 
-  // Quick edit contact inline (name, namaBc, notes)
+  // Quick edit contact inline (name, sapaan, namaBc, notes)
   const [editingContactJid, setEditingContactJid] = useState<string | null>(null);
   const [editContactName, setEditContactName] = useState('');
+  const [editContactSapaan, setEditContactSapaan] = useState<'' | ContactSapaan>('');
   const [editContactNamaBc, setEditContactNamaBc] = useState('');
   const [editContactNotes, setEditContactNotes] = useState('');
   const [updatingContact, setUpdatingContact] = useState(false);
@@ -254,12 +262,14 @@ export function ContactsCrmModal({
       const jid = `${cleaned}@s.whatsapp.net`;
       await api.assignContactLabels(deviceId, jid, {
         name: newName.trim(),
+        sapaan: newSapaan || null,
         namaBc: newNamaBc.trim() || null,
         notes: newNotes.trim() || null,
         labelIds: newContactLabelIds,
       });
       setNewPhone('');
       setNewName('');
+      setNewSapaan('');
       setNewNamaBc('');
       setNewNotes('');
       setNewContactLabelIds(selectedLabelId ? [selectedLabelId] : []);
@@ -276,6 +286,7 @@ export function ContactsCrmModal({
   function startEditContact(contact: CrmContactRecord): void {
     setEditingContactJid(contact.jid);
     setEditContactName(contact.name);
+    setEditContactSapaan(contact.sapaan ?? '');
     setEditContactNamaBc(contact.namaBc ?? '');
     setEditContactNotes(contact.notes ?? '');
     setError('');
@@ -285,6 +296,7 @@ export function ContactsCrmModal({
   function cancelEditContact(): void {
     setEditingContactJid(null);
     setEditContactName('');
+    setEditContactSapaan('');
     setEditContactNamaBc('');
     setEditContactNotes('');
   }
@@ -302,6 +314,7 @@ export function ContactsCrmModal({
     try {
       await api.assignContactLabels(deviceId, contact.jid, {
         name: trimmedName,
+        sapaan: editContactSapaan || null,
         namaBc: editContactNamaBc.trim() || null,
         notes: editContactNotes.trim() || null,
         labelIds: contact.labels.map((l) => l.id),
@@ -324,6 +337,7 @@ export function ContactsCrmModal({
       : [...contact.labels.map((l) => l.id), labelId];
     await api.assignContactLabels(deviceId, contact.jid, {
       name: contact.name,
+      sapaan: contact.sapaan ?? null,
       namaBc: contact.namaBc ?? null,
       notes: contact.notes,
       labelIds: nextIds,
@@ -678,15 +692,27 @@ export function ContactsCrmModal({
                   placeholder="Nama kontak"
                   className="rounded-md bg-[var(--bg-input)] border border-[var(--border-default)] px-2.5 py-1.5 text-xs outline-none focus:border-[var(--primary)]"
                 />
-                <input
-                  type="text"
-                  value={newNamaBc}
-                  onChange={(e) => setNewNamaBc(e.target.value)}
-                  maxLength={120}
-                  aria-label="Nama broadcast kontak baru"
-                  placeholder="Nama broadcast / nama_bc (opsional)"
-                  className="rounded-md bg-[var(--bg-input)] border border-[var(--border-default)] px-2.5 py-1.5 text-xs outline-none focus:border-[var(--primary)]"
-                />
+                <div className="flex items-center gap-1.5">
+                  <select
+                    value={newSapaan}
+                    onChange={(e) => setNewSapaan(e.target.value as '' | ContactSapaan)}
+                    aria-label="Sapaan kontak baru"
+                    className="rounded-md bg-[var(--bg-input)] border border-[var(--border-default)] px-2 py-1.5 text-xs outline-none focus:border-[var(--primary)] shrink-0"
+                  >
+                    <option value="">Sapaan</option>
+                    <option value="Bapak">Bapak</option>
+                    <option value="Ibu">Ibu</option>
+                  </select>
+                  <input
+                    type="text"
+                    value={newNamaBc}
+                    onChange={(e) => setNewNamaBc(e.target.value)}
+                    maxLength={120}
+                    aria-label="Nama broadcast kontak baru"
+                    placeholder="Nama broadcast / nama_bc (opsional)"
+                    className="min-w-0 flex-1 rounded-md bg-[var(--bg-input)] border border-[var(--border-default)] px-2.5 py-1.5 text-xs outline-none focus:border-[var(--primary)]"
+                  />
+                </div>
                 <input
                   type="text"
                   required
@@ -771,7 +797,7 @@ export function ContactsCrmModal({
                         <span className="font-semibold text-[var(--primary)]">Edit Kontak</span>
                         <span className="font-mono">{c.jid.replace(/@.+$/, '')}</span>
                       </div>
-                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                         <input
                           type="text"
                           required
@@ -788,22 +814,36 @@ export function ContactsCrmModal({
                           placeholder="Nama kontak"
                           className="rounded-md bg-[var(--bg-input)] border border-[var(--border-default)] px-2.5 py-1.5 text-xs outline-none focus:border-[var(--primary)]"
                         />
-                        <input
-                          type="text"
-                          autoFocus
-                          maxLength={120}
-                          value={editContactNamaBc}
-                          onChange={(e) => setEditContactNamaBc(e.target.value)}
-                          onKeyDown={(e) => {
-                            if (e.key === 'Escape') {
-                              e.preventDefault();
-                              cancelEditContact();
+                        <div className="flex items-center gap-1.5">
+                          <select
+                            value={editContactSapaan}
+                            onChange={(e) =>
+                              setEditContactSapaan(e.target.value as '' | ContactSapaan)
                             }
-                          }}
-                          aria-label="Edit nama broadcast"
-                          placeholder="Nama broadcast / nama_bc (opsional)"
-                          className="rounded-md bg-[var(--bg-input)] border border-[var(--border-default)] px-2.5 py-1.5 text-xs outline-none focus:border-[var(--primary)]"
-                        />
+                            aria-label="Edit sapaan kontak"
+                            className="rounded-md bg-[var(--bg-input)] border border-[var(--border-default)] px-2 py-1.5 text-xs outline-none focus:border-[var(--primary)] shrink-0"
+                          >
+                            <option value="">Sapaan</option>
+                            <option value="Bapak">Bapak</option>
+                            <option value="Ibu">Ibu</option>
+                          </select>
+                          <input
+                            type="text"
+                            autoFocus
+                            maxLength={120}
+                            value={editContactNamaBc}
+                            onChange={(e) => setEditContactNamaBc(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Escape') {
+                                e.preventDefault();
+                                cancelEditContact();
+                              }
+                            }}
+                            aria-label="Edit nama broadcast"
+                            placeholder="Nama broadcast / nama_bc (opsional)"
+                            className="min-w-0 flex-1 rounded-md bg-[var(--bg-input)] border border-[var(--border-default)] px-2.5 py-1.5 text-xs outline-none focus:border-[var(--primary)]"
+                          />
+                        </div>
                         <input
                           type="text"
                           maxLength={500}
@@ -817,7 +857,7 @@ export function ContactsCrmModal({
                           }}
                           aria-label="Edit catatan kontak"
                           placeholder="Catatan (opsional)"
-                          className="rounded-md bg-[var(--bg-input)] border border-[var(--border-default)] px-2.5 py-1.5 text-xs outline-none focus:border-[var(--primary)]"
+                          className="sm:col-span-2 rounded-md bg-[var(--bg-input)] border border-[var(--border-default)] px-2.5 py-1.5 text-xs outline-none focus:border-[var(--primary)]"
                         />
                       </div>
                       <div className="flex items-center justify-end gap-1.5">
@@ -851,12 +891,14 @@ export function ContactsCrmModal({
                       <div className="min-w-0 flex-1">
                         <div className="flex flex-wrap items-center gap-2">
                           <span className="font-semibold text-xs truncate">{c.name}</span>
-                          {c.namaBc && (
+                          {(c.sapaan || c.namaBc) && (
                             <span
-                              title="Nama asli khusus broadcast (nama_bc)"
+                              title="Sapaan & nama asli khusus broadcast"
                               className="px-1.5 py-0.5 rounded bg-[var(--primary-soft)] text-[var(--primary)] border border-[var(--primary-border)] text-[10px] font-medium"
                             >
-                              BC: {c.namaBc}
+                              {c.namaBc
+                                ? `BC: ${c.sapaan ? `${c.sapaan} ` : ''}${c.namaBc}`
+                                : `Sapaan: ${c.sapaan}`}
                             </span>
                           )}
                           <span className="text-[11px] font-mono text-[var(--text-muted)]">

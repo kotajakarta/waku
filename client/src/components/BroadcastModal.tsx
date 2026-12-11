@@ -427,7 +427,8 @@ export function BroadcastModal({ deviceId, canSend, onClose }: BroadcastModalPro
                 <div className="mt-1 space-y-0.5 text-[11px] text-[var(--text-muted)]">
                   <div>
                     Variabel <span className="font-mono text-[var(--text-secondary)]">{'{{nama}}'}</span>{' '}
-                    otomatis memakai <span className="font-medium text-[var(--text-secondary)]">Nama Broadcast (nama_bc)</span> jika diisi, lalu fallback ke nama kontak.
+                    otomatis memakai <span className="font-medium text-[var(--text-secondary)]">Sapaan (Bapak/Ibu) + Nama Broadcast (nama_bc)</span> jika diisi, lalu fallback ke nama kontak. Tersedia juga{' '}
+                    <span className="font-mono text-[var(--text-secondary)]">{'{{sapaan}}'}</span> secara terpisah.
                   </div>
                   <div>
                     Otomatis ditambahkan di akhir chat:{' '}

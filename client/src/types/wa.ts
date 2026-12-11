@@ -153,10 +153,13 @@ export interface ContactLabelItem {
   contactCount?: number;
 }
 
+export type ContactSapaan = 'Bapak' | 'Ibu';
+
 export interface CrmContactRecord {
   id: string;
   jid: string;
   name: string;
+  sapaan?: ContactSapaan | null;
   namaBc?: string | null;
   notes: string | null;
   labels: ContactLabelItem[];

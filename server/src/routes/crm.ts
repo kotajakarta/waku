@@ -28,8 +28,20 @@ const updateLabelSchema = z
     message: 'Minimal nama atau warna label harus diisi',
   });
 
+const sapaanSchema = z.preprocess(
+  (val) => {
+    if (typeof val === 'string') {
+      const trimmed = val.trim();
+      return trimmed.length === 0 ? null : trimmed;
+    }
+    return val;
+  },
+  z.enum(['Bapak', 'Ibu']).nullable().optional()
+);
+
 const assignContactLabelsSchema = z.object({
   name: z.string().trim().min(1).max(120).optional(),
+  sapaan: sapaanSchema,
   namaBc: z.string().trim().max(120).optional().nullable(),
   notes: z.string().trim().max(500).optional().nullable(),
   labelIds: z.array(z.string().min(1)).max(20),
@@ -286,6 +298,7 @@ export function createCrmRouter(
           id: c.id,
           jid: c.jid,
           name: c.name,
+          sapaan: c.sapaan ?? null,
           namaBc: c.namaBc ?? null,
           notes: c.notes,
           labels: c.labels.map((cl) => ({
@@ -325,10 +338,13 @@ export function createCrmRouter(
             ? parsed.data.namaBc.trim()
             : null;
 
+      const normalizedSapaan = parsed.data.sapaan;
+
       const contact = await prisma.savedContact.upsert({
         where: { deviceId_jid: { deviceId: deviceDbId, jid } },
         update: {
           ...(parsed.data.name ? { name: parsed.data.name } : {}),
+          ...(normalizedSapaan !== undefined ? { sapaan: normalizedSapaan } : {}),
           ...(normalizedNamaBc !== undefined ? { namaBc: normalizedNamaBc } : {}),
           ...(parsed.data.notes !== undefined ? { notes: parsed.data.notes } : {}),
         },
@@ -336,6 +352,7 @@ export function createCrmRouter(
           deviceId: deviceDbId,
           jid,
           name: parsed.data.name || jid.replace(/@.+$/, ''),
+          sapaan: normalizedSapaan ?? null,
           namaBc: normalizedNamaBc ?? null,
           notes: parsed.data.notes ?? null,
         },
@@ -367,6 +384,7 @@ export function createCrmRouter(
               id: updated.id,
               jid: updated.jid,
               name: updated.name,
+              sapaan: updated.sapaan ?? null,
               namaBc: updated.namaBc ?? null,
               notes: updated.notes,
               labels: updated.labels.map((cl) => ({
@@ -557,7 +575,7 @@ export function createCrmRouter(
       }
 
       const deviceDbId = req.deviceAccess!.deviceDbId;
-      const recipientMap = new Map<string, { jid: string; name: string }>();
+      const recipientMap = new Map<string, { jid: string; name: string; sapaan: string | null }>();
 
       if (parsed.data.labelIds.length > 0) {
         const labeledContacts = await prisma.savedContact.findMany({
@@ -567,7 +585,11 @@ export function createCrmRouter(
           },
         });
         for (const c of labeledContacts) {
-          recipientMap.set(c.jid, { jid: c.jid, name: c.namaBc?.trim() || c.name });
+          recipientMap.set(c.jid, {
+            jid: c.jid,
+            name: c.namaBc?.trim() || c.name,
+            sapaan: c.sapaan ?? null,
+          });
         }
       }
 
@@ -582,7 +604,7 @@ export function createCrmRouter(
         .filter((item) => !item.name && !recipientMap.has(item.jid))
         .map((item) => item.jid);
 
-      const savedManualMap = new Map<string, string>();
+      const savedManualMap = new Map<string, { name: string; sapaan: string | null }>();
       if (lookupJids.length > 0) {
         const matchedSaved = await prisma.savedContact.findMany({
           where: {
@@ -591,18 +613,24 @@ export function createCrmRouter(
           },
         });
         for (const c of matchedSaved) {
-          savedManualMap.set(c.jid, c.namaBc?.trim() || c.name);
+          savedManualMap.set(c.jid, {
+            name: c.namaBc?.trim() || c.name,
+            sapaan: c.sapaan ?? null,
+          });
         }
       }
 
       for (const item of normalizedManual) {
+        const existingRecip = recipientMap.get(item.jid);
+        const savedRecip = savedManualMap.get(item.jid);
         recipientMap.set(item.jid, {
           jid: item.jid,
           name:
             item.name ||
-            recipientMap.get(item.jid)?.name ||
-            savedManualMap.get(item.jid) ||
+            existingRecip?.name ||
+            savedRecip?.name ||
             item.jid.replace(/@.+$/, ''),
+          sapaan: existingRecip?.sapaan ?? savedRecip?.sapaan ?? null,
         });
       }
 
@@ -648,6 +676,7 @@ export function createCrmRouter(
             create: recipients.map((r) => ({
               jid: r.jid,
               name: r.name,
+              sapaan: r.sapaan,
               status: 'PENDING',
             })),
           },

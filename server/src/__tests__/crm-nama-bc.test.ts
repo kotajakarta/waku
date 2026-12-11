@@ -14,6 +14,7 @@ interface MockContact {
   deviceId: string;
   jid: string;
   name: string;
+  sapaan: string | null;
   namaBc: string | null;
   notes: string | null;
   labelIds: string[];
@@ -29,7 +30,7 @@ interface MockLabel {
 interface CreatedCampaignRecord {
   id: string;
   name: string;
-  recipients: Array<{ jid: string; name: string; status: string }>;
+  recipients: Array<{ jid: string; name: string; sapaan?: string | null; status: string }>;
 }
 
 const JWT_SECRET = 'test-secret-crm-nama-bc';
@@ -45,7 +46,8 @@ function createTestApp() {
       deviceId: 'dev-db-1',
       jid: '628111111111@s.whatsapp.net',
       name: 'Budi - Reseller Bandung',
-      namaBc: 'Pak Budi Santoso',
+      sapaan: 'Bapak',
+      namaBc: 'Budi Santoso',
       notes: 'Pelanggan lama',
       labelIds: ['lbl-1'],
     },
@@ -54,6 +56,7 @@ function createTestApp() {
       deviceId: 'dev-db-1',
       jid: '628222222222@s.whatsapp.net',
       name: 'Siti Aminah',
+      sapaan: null,
       namaBc: null,
       notes: null,
       labelIds: ['lbl-1'],
@@ -131,11 +134,12 @@ function createTestApp() {
         create,
       }: {
         where: { deviceId_jid: { deviceId: string; jid: string } };
-        update: { name?: string; namaBc?: string | null; notes?: string | null };
+        update: { name?: string; sapaan?: string | null; namaBc?: string | null; notes?: string | null };
         create: {
           deviceId: string;
           jid: string;
           name: string;
+          sapaan?: string | null;
           namaBc?: string | null;
           notes?: string | null;
         };
@@ -145,6 +149,7 @@ function createTestApp() {
         );
         if (existing) {
           if (update.name !== undefined) existing.name = update.name;
+          if (update.sapaan !== undefined) existing.sapaan = update.sapaan;
           if (update.namaBc !== undefined) existing.namaBc = update.namaBc;
           if (update.notes !== undefined) existing.notes = update.notes;
           return existing;
@@ -154,6 +159,7 @@ function createTestApp() {
           deviceId: create.deviceId,
           jid: create.jid,
           name: create.name,
+          sapaan: create.sapaan ?? null,
           namaBc: create.namaBc ?? null,
           notes: create.notes ?? null,
           labelIds: [],
@@ -188,7 +194,7 @@ function createTestApp() {
       }: {
         data: {
           name: string;
-          recipients: { create: Array<{ jid: string; name: string; status: string }> };
+          recipients: { create: Array<{ jid: string; name: string; sapaan?: string | null; status: string }> };
         };
       }) => {
         const record: CreatedCampaignRecord = {
@@ -227,7 +233,7 @@ describe('CRM nama_bc (Nama Broadcast) & Broadcast fallback', () => {
     createdCampaigns = setup.createdCampaigns;
   });
 
-  it('returns namaBc on GET /crm/contacts and matches search by namaBc', async () => {
+  it('returns namaBc and sapaan on GET /crm/contacts and matches search by namaBc', async () => {
     const res = await request(app)
       .get('/api/wa/gowa-1/crm/contacts?search=santoso')
       .set('Authorization', `Bearer ${token}`);
@@ -237,23 +243,26 @@ describe('CRM nama_bc (Nama Broadcast) & Broadcast fallback', () => {
     expect(res.body.contacts[0]).toMatchObject({
       jid: '628111111111@s.whatsapp.net',
       name: 'Budi - Reseller Bandung',
-      namaBc: 'Pak Budi Santoso',
+      sapaan: 'Bapak',
+      namaBc: 'Budi Santoso',
     });
   });
 
-  it('saves and clears namaBc via PUT /contacts/:jid/labels', async () => {
+  it('saves, clears, and validates sapaan and namaBc via PUT /contacts/:jid/labels', async () => {
     const updateRes = await request(app)
       .put('/api/wa/gowa-1/contacts/628222222222@s.whatsapp.net/labels')
       .set('Authorization', `Bearer ${token}`)
       .send({
         name: 'Siti Aminah',
-        namaBc: 'Bu Siti',
+        sapaan: 'Ibu',
+        namaBc: 'Siti',
         notes: null,
         labelIds: ['lbl-1'],
       });
 
     expect(updateRes.status).toBe(200);
-    expect(updateRes.body.contact.namaBc).toBe('Bu Siti');
+    expect(updateRes.body.contact.sapaan).toBe('Ibu');
+    expect(updateRes.body.contact.namaBc).toBe('Siti');
 
     // Empty/whitespace string should normalize to null
     const clearRes = await request(app)
@@ -261,15 +270,28 @@ describe('CRM nama_bc (Nama Broadcast) & Broadcast fallback', () => {
       .set('Authorization', `Bearer ${token}`)
       .send({
         name: 'Siti Aminah',
+        sapaan: '',
         namaBc: '   ',
         labelIds: ['lbl-1'],
       });
 
     expect(clearRes.status).toBe(200);
+    expect(clearRes.body.contact.sapaan).toBeNull();
     expect(clearRes.body.contact.namaBc).toBeNull();
+
+    // Invalid sapaan value rejected
+    const invalidRes = await request(app)
+      .put('/api/wa/gowa-1/contacts/628222222222@s.whatsapp.net/labels')
+      .set('Authorization', `Bearer ${token}`)
+      .send({
+        name: 'Siti Aminah',
+        sapaan: 'Mas',
+        labelIds: ['lbl-1'],
+      });
+    expect(invalidRes.status).toBe(400);
   });
 
-  it('uses namaBc with fallback to name when creating broadcast from labels', async () => {
+  it('uses namaBc with fallback to name and stores sapaan when creating broadcast from labels', async () => {
     const res = await request(app)
       .post('/api/wa/gowa-1/broadcasts')
       .set('Authorization', `Bearer ${token}`)
@@ -285,18 +307,20 @@ describe('CRM nama_bc (Nama Broadcast) & Broadcast fallback', () => {
     expect(createdCampaigns[0]!.recipients).toEqual([
       {
         jid: '628111111111@s.whatsapp.net',
-        name: 'Pak Budi Santoso',
+        name: 'Budi Santoso',
+        sapaan: 'Bapak',
         status: 'PENDING',
       },
       {
         jid: '628222222222@s.whatsapp.net',
         name: 'Siti Aminah',
+        sapaan: null,
         status: 'PENDING',
       },
     ]);
   });
 
-  it('resolves saved namaBc for manual recipients when manual name is empty', async () => {
+  it('resolves saved namaBc and sapaan for manual recipients when manual name is empty', async () => {
     const res = await request(app)
       .post('/api/wa/gowa-1/broadcasts')
       .set('Authorization', `Bearer ${token}`)
@@ -315,27 +339,81 @@ describe('CRM nama_bc (Nama Broadcast) & Broadcast fallback', () => {
     expect(createdCampaigns[0]!.recipients).toEqual([
       {
         jid: '628111111111@s.whatsapp.net',
-        name: 'Pak Budi Santoso',
+        name: 'Budi Santoso',
+        sapaan: 'Bapak',
         status: 'PENDING',
       },
       {
         jid: '628333333333@s.whatsapp.net',
         name: 'Override Manual',
+        sapaan: null,
         status: 'PENDING',
       },
     ]);
   });
 
-  it('supports {{nama_bc}} alias in renderAntiBanMessage', () => {
-    const rendered = renderAntiBanMessage('Halo {{nama_bc}}!', {
-      name: 'Pak Budi Santoso',
+  it('auto-prepends sapaan to {{nama}}, prevents duplicate prefix, and supports {{sapaan}}', () => {
+    // 1. Only {{nama}} -> auto-prepends sapaan
+    const autoCombined = renderAntiBanMessage('Halo {{nama}}, semoga sehat.', {
+      name: 'Budi Santoso',
+      sapaan: 'Bapak',
       phone: '628111111111',
       useSpintax: false,
       useInvisibleChars: false,
       appendUniqueSuffix: false,
       recipientIndex: 0,
     });
-    expect(rendered).toContain('Halo Pak Budi Santoso!');
-    expect(rendered).not.toContain('{{nama_bc}}');
+    expect(autoCombined).toContain('Halo Bapak Budi Santoso, semoga sehat.');
+
+    // 2. Does not duplicate if name already starts with Bapak/Ibu
+    const noDuplicate = renderAntiBanMessage('Halo {{nama}}!', {
+      name: 'Bapak Budi Santoso',
+      sapaan: 'Bapak',
+      phone: '628111111111',
+      useSpintax: false,
+      useInvisibleChars: false,
+      appendUniqueSuffix: false,
+      recipientIndex: 0,
+    });
+    expect(noDuplicate).toContain('Halo Bapak Budi Santoso!');
+    expect(noDuplicate).not.toContain('Bapak Bapak');
+
+    // 3. Explicit {{sapaan}} + {{nama}} -> no duplicate sapaan
+    const explicitBoth = renderAntiBanMessage('Yth. {{sapaan}} {{nama}},', {
+      name: 'Siti Aminah',
+      sapaan: 'Ibu',
+      phone: '628222222222',
+      useSpintax: false,
+      useInvisibleChars: false,
+      appendUniqueSuffix: false,
+      recipientIndex: 0,
+    });
+    expect(explicitBoth).toContain('Yth. Ibu Siti Aminah,');
+    expect(explicitBoth).not.toContain('Ibu Ibu');
+
+    // 4. Explicit {{sapaan}} when sapaan is null -> collapses extra space cleanly
+    const emptySapaan = renderAntiBanMessage('Yth. {{sapaan}} {{nama}},', {
+      name: 'Siti Aminah',
+      sapaan: null,
+      phone: '628222222222',
+      useSpintax: false,
+      useInvisibleChars: false,
+      appendUniqueSuffix: false,
+      recipientIndex: 0,
+    });
+    expect(emptySapaan).toContain('Yth. Siti Aminah,');
+
+    // 5. Alias {{nama_bc}} also works with sapaan
+    const aliasRendered = renderAntiBanMessage('Halo {{nama_bc}}!', {
+      name: 'Budi Santoso',
+      sapaan: 'Bapak',
+      phone: '628111111111',
+      useSpintax: false,
+      useInvisibleChars: false,
+      appendUniqueSuffix: false,
+      recipientIndex: 0,
+    });
+    expect(aliasRendered).toContain('Halo Bapak Budi Santoso!');
+    expect(aliasRendered).not.toContain('{{nama_bc}}');
   });
 });

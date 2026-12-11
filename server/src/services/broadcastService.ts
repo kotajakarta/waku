@@ -8,6 +8,7 @@ export const BROADCAST_OPT_OUT_FOOTER = "Abaikan atau 'Berhenti' menerima pesan 
 
 export interface AntiBanRenderOptions {
   name: string;
+  sapaan?: string | null;
   phone: string;
   useSpintax: boolean;
   useInvisibleChars: boolean;
@@ -37,9 +38,25 @@ function buildInvisibleFingerprint(index: number): string {
 }
 
 export function renderAntiBanMessage(template: string, opts: AntiBanRenderOptions): string {
+  const sapaan = opts.sapaan?.trim() || '';
+  const trimmedName = opts.name.trim();
+  const baseName = trimmedName || opts.phone;
+  const hasSapaanPlaceholder = /\{\{\s*sapaan\s*\}\}/i.test(template);
+
+  let effectiveName = baseName;
+  if (!hasSapaanPlaceholder && sapaan && trimmedName) {
+    const alreadyPrefixed = /^(bapak|ibu)\b/i.test(trimmedName);
+    effectiveName = alreadyPrefixed ? trimmedName : `${sapaan} ${trimmedName}`;
+  }
+
   let result = template
-    .replace(/\{\{\s*nama(?:_bc)?\s*\}\}/gi, opts.name || opts.phone)
+    .replace(/\{\{\s*sapaan\s*\}\}/gi, sapaan)
+    .replace(/\{\{\s*nama(?:_bc)?\s*\}\}/gi, effectiveName)
     .replace(/\{\{\s*nomor\s*\}\}/gi, opts.phone);
+
+  if (hasSapaanPlaceholder && !sapaan) {
+    result = result.replace(/ {2,}/g, ' ').replace(/^ +/gm, '');
+  }
 
   if (opts.useSpintax) {
     result = resolveSpintax(result);
@@ -279,6 +296,7 @@ export class BroadcastRunner {
         const phoneClean = recipient.jid.replace(/@.+$/, '');
         const rendered = renderAntiBanMessage(campaign.message, {
           name: recipient.name || phoneClean,
+          sapaan: recipient.sapaan ?? null,
           phone: phoneClean,
           useSpintax: campaign.useSpintax,
           useInvisibleChars: campaign.useInvisibleChars,

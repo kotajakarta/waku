@@ -182,6 +182,7 @@ describe('ContactsCrmModal label editing', () => {
         id: 'c-1',
         jid: '628111111111@s.whatsapp.net',
         name: 'Budi - Reseller Bandung',
+        sapaan: null,
         namaBc: null,
         notes: 'Order rutin',
         labels: [{ id: 'lbl-1', name: 'Donatur', color: '#10b981' }],
@@ -196,6 +197,7 @@ describe('ContactsCrmModal label editing', () => {
       if (url.includes('/contacts/') && url.endsWith('/labels') && method === 'PUT') {
         const body = JSON.parse(String(init?.body ?? '{}')) as {
           name?: string;
+          sapaan?: 'Bapak' | 'Ibu' | null;
           namaBc?: string | null;
           notes?: string | null;
           labelIds: string[];
@@ -206,6 +208,7 @@ describe('ContactsCrmModal label editing', () => {
         const existing = contactsState.find((c) => c.jid === jid);
         if (existing) {
           existing.name = body.name ?? existing.name;
+          existing.sapaan = body.sapaan ?? null;
           existing.namaBc = body.namaBc ?? null;
           existing.notes = body.notes ?? null;
         } else {
@@ -215,6 +218,7 @@ describe('ContactsCrmModal label editing', () => {
               id: `c-${contactsState.length + 1}`,
               jid,
               name: body.name ?? jid,
+              sapaan: body.sapaan ?? null,
               namaBc: body.namaBc ?? null,
               notes: body.notes ?? null,
               labels: [],
@@ -273,14 +277,22 @@ describe('ContactsCrmModal label editing', () => {
       editContactBtn!.click();
     });
 
+    const editSapaanSelect = container.querySelector<HTMLSelectElement>(
+      'select[aria-label="Edit sapaan kontak"]'
+    );
+    expect(editSapaanSelect).not.toBeNull();
+
     const editNamaBcInput = container.querySelector<HTMLInputElement>(
       'input[aria-label="Edit nama broadcast"]'
     );
     expect(editNamaBcInput).not.toBeNull();
 
+    const selectSetter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')?.set;
     const nativeSetter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
     await act(async () => {
-      nativeSetter?.call(editNamaBcInput, 'Pak Budi Santoso');
+      selectSetter?.call(editSapaanSelect, 'Bapak');
+      editSapaanSelect!.dispatchEvent(new Event('change', { bubbles: true }));
+      nativeSetter?.call(editNamaBcInput, 'Budi Santoso');
       editNamaBcInput!.dispatchEvent(new Event('input', { bubbles: true }));
     });
 
@@ -293,11 +305,12 @@ describe('ContactsCrmModal label editing', () => {
     expect(putPayloads).toHaveLength(1);
     expect(putPayloads[0]!.body).toEqual({
       name: 'Budi - Reseller Bandung',
-      namaBc: 'Pak Budi Santoso',
+      sapaan: 'Bapak',
+      namaBc: 'Budi Santoso',
       notes: 'Order rutin',
       labelIds: ['lbl-1'],
     });
-    expect(container.textContent).toContain('BC: Pak Budi Santoso');
+    expect(container.textContent).toContain('BC: Bapak Budi Santoso');
     expect(onContactsChanged).toHaveBeenCalledTimes(1);
 
     await act(async () => {
