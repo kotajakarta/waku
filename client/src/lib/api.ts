@@ -10,6 +10,17 @@ import type {
   ContactLabelItem,
   ContactSapaan,
   CrmContactRecord,
+  CrmDuplicateSummary,
+  CrmImportResult,
+  DonationPaymentMethod,
+  DonationRecordItem,
+  DonationStatus,
+  FundraisingCategory,
+  FundraisingContactLookupItem,
+  FundraisingDashboardData,
+  FundraisingDonorItem,
+  FundraisingProgramItem,
+  FundraisingProgramStatus,
   DeviceRecord,
   DeviceStatus,
   GlobalSearchHit,
@@ -730,12 +741,275 @@ export const api = {
 
   async listCrmContacts(
     deviceId: string,
-    params: { labelId?: string; search?: string } = {}
-  ): Promise<{ contacts: CrmContactRecord[] }> {
+    params: { labelId?: string; search?: string; onlyDuplicates?: boolean } = {}
+  ): Promise<{ contacts: CrmContactRecord[]; duplicateSummary?: CrmDuplicateSummary }> {
     const qs = new URLSearchParams();
     if (params.labelId) qs.set('labelId', params.labelId);
     if (params.search) qs.set('search', params.search);
+    if (params.onlyDuplicates) qs.set('onlyDuplicates', 'true');
     return apiFetch(`/api/wa/${encodeURIComponent(deviceId)}/crm/contacts?${qs.toString()}`);
+  },
+
+  async exportCrmContactsXlsx(
+    deviceId: string,
+    params: { labelId?: string; search?: string } = {}
+  ): Promise<void> {
+    const qs = new URLSearchParams();
+    if (params.labelId) qs.set('labelId', params.labelId);
+    if (params.search) qs.set('search', params.search);
+    const token = getStoredToken();
+    const res = await fetch(
+      `/api/wa/${encodeURIComponent(deviceId)}/crm/contacts/export?${qs.toString()}`,
+      {
+        credentials: 'include',
+        headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+      }
+    );
+    if (!res.ok) {
+      throw new Error('Gagal mengekspor kontak ke Excel');
+    }
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `kontak-waku-${new Date().toISOString().slice(0, 10)}.xlsx`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  },
+
+  async downloadCrmContactsTemplate(deviceId: string): Promise<void> {
+    const token = getStoredToken();
+    const res = await fetch(
+      `/api/wa/${encodeURIComponent(deviceId)}/crm/contacts/import-template`,
+      {
+        credentials: 'include',
+        headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+      }
+    );
+    if (!res.ok) {
+      throw new Error('Gagal mengunduh template Excel');
+    }
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'template-kontak-waku.xlsx';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  },
+
+  async importCrmContactsXlsx(deviceId: string, file: File): Promise<CrmImportResult> {
+    const form = new FormData();
+    form.append('file', file);
+    const token = getStoredToken();
+    const res = await fetch(`/api/wa/${encodeURIComponent(deviceId)}/crm/contacts/import`, {
+      method: 'POST',
+      credentials: 'include',
+      headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+      body: form,
+    });
+    const data = (await res.json().catch(() => ({}))) as CrmImportResult & { error?: string };
+    if (!res.ok) {
+      throw new Error(data.error || 'Gagal mengimpor kontak dari Excel');
+    }
+    return data;
+  },
+
+  async deduplicateCrmContacts(
+    deviceId: string,
+    canonicalPhone?: string
+  ): Promise<{ ok: boolean; mergedGroups: number; removedCount: number }> {
+    return apiFetch(`/api/wa/${encodeURIComponent(deviceId)}/crm/contacts/deduplicate`, {
+      method: 'POST',
+      body: JSON.stringify(canonicalPhone ? { canonicalPhone } : {}),
+    });
+  },
+
+  // Fundraising (Cross-device Enterprise Module)
+  async getFundraisingDashboard(
+    params: { from?: string; to?: string; programId?: string } = {}
+  ): Promise<FundraisingDashboardData> {
+    const qs = new URLSearchParams();
+    if (params.from) qs.set('from', params.from);
+    if (params.to) qs.set('to', params.to);
+    if (params.programId) qs.set('programId', params.programId);
+    return apiFetch(`/api/fundraising/dashboard?${qs.toString()}`);
+  },
+
+  async listFundraisingPrograms(): Promise<{ programs: FundraisingProgramItem[] }> {
+    return apiFetch('/api/fundraising/programs');
+  },
+
+  async createFundraisingProgram(payload: {
+    name: string;
+    category: FundraisingCategory;
+    description?: string | null;
+    targetAmount: number;
+    startDate?: string | null;
+    endDate?: string | null;
+    status: FundraisingProgramStatus;
+  }): Promise<{ program: FundraisingProgramItem }> {
+    return apiFetch('/api/fundraising/programs', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  async updateFundraisingProgram(
+    id: string,
+    payload: Partial<{
+      name: string;
+      category: FundraisingCategory;
+      description: string | null;
+      targetAmount: number;
+      startDate: string | null;
+      endDate: string | null;
+      status: FundraisingProgramStatus;
+    }>
+  ): Promise<{ program: FundraisingProgramItem }> {
+    return apiFetch(`/api/fundraising/programs/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  async deleteFundraisingProgram(id: string): Promise<{ ok: boolean }> {
+    return apiFetch(`/api/fundraising/programs/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+  },
+
+  async listDonations(
+    params: {
+      search?: string;
+      programId?: string;
+      status?: string;
+      paymentMethod?: string;
+      from?: string;
+      to?: string;
+      page?: number;
+      limit?: number;
+    } = {}
+  ): Promise<{
+    donations: DonationRecordItem[];
+    pagination: { page: number; limit: number; total: number; totalPages: number };
+    summary: { totalAmountFiltered: number; totalCount: number };
+  }> {
+    const qs = new URLSearchParams();
+    if (params.search) qs.set('search', params.search);
+    if (params.programId) qs.set('programId', params.programId);
+    if (params.status) qs.set('status', params.status);
+    if (params.paymentMethod) qs.set('paymentMethod', params.paymentMethod);
+    if (params.from) qs.set('from', params.from);
+    if (params.to) qs.set('to', params.to);
+    if (params.page) qs.set('page', String(params.page));
+    if (params.limit) qs.set('limit', String(params.limit));
+    return apiFetch(`/api/fundraising/donations?${qs.toString()}`);
+  },
+
+  async createDonation(payload: {
+    programId?: string | null;
+    phone: string;
+    donorName: string;
+    donorSapaan?: ContactSapaan | null;
+    sourceDeviceId?: string | null;
+    amount: number;
+    donationDate: string;
+    paymentMethod: DonationPaymentMethod;
+    status: DonationStatus;
+    receiptNo?: string | null;
+    notes?: string | null;
+  }): Promise<{ donation: DonationRecordItem }> {
+    return apiFetch('/api/fundraising/donations', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  async updateDonation(
+    id: string,
+    payload: Partial<{
+      programId: string | null;
+      phone: string;
+      donorName: string;
+      donorSapaan: ContactSapaan | null;
+      amount: number;
+      donationDate: string;
+      paymentMethod: DonationPaymentMethod;
+      status: DonationStatus;
+      receiptNo: string | null;
+      notes: string | null;
+    }>
+  ): Promise<{ donation: DonationRecordItem }> {
+    return apiFetch(`/api/fundraising/donations/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  async deleteDonation(id: string): Promise<{ ok: boolean }> {
+    return apiFetch(`/api/fundraising/donations/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+  },
+
+  async exportDonationsXlsx(
+    params: { programId?: string; status?: string; from?: string; to?: string } = {}
+  ): Promise<void> {
+    const qs = new URLSearchParams();
+    if (params.programId) qs.set('programId', params.programId);
+    if (params.status) qs.set('status', params.status);
+    if (params.from) qs.set('from', params.from);
+    if (params.to) qs.set('to', params.to);
+    const token = getStoredToken();
+    const res = await fetch(`/api/fundraising/donations/export?${qs.toString()}`, {
+      credentials: 'include',
+      headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+    });
+    if (!res.ok) throw new Error('Gagal mengekspor laporan donasi ke Excel');
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `laporan-donasi-waku-${new Date().toISOString().slice(0, 10)}.xlsx`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  },
+
+  async listDonors(
+    params: { search?: string; retention?: string } = {}
+  ): Promise<{ donors: FundraisingDonorItem[] }> {
+    const qs = new URLSearchParams();
+    if (params.search) qs.set('search', params.search);
+    if (params.retention && params.retention !== 'ALL') qs.set('retention', params.retention);
+    return apiFetch(`/api/fundraising/donors?${qs.toString()}`);
+  },
+
+  async getDonorDetail(phone: string): Promise<{
+    donor: {
+      canonicalPhone: string;
+      donorName: string;
+      donorSapaan: ContactSapaan | null;
+      totalAmount: number;
+      txCount: number;
+    } | null;
+    donations: DonationRecordItem[];
+  }> {
+    return apiFetch(`/api/fundraising/donors/${encodeURIComponent(phone)}`);
+  },
+
+  async lookupFundraisingContacts(
+    search = ''
+  ): Promise<{ contacts: FundraisingContactLookupItem[] }> {
+    const qs = new URLSearchParams();
+    if (search.trim()) qs.set('search', search.trim());
+    return apiFetch(`/api/fundraising/contacts-lookup?${qs.toString()}`);
   },
 
   async assignContactLabels(

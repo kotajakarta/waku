@@ -1264,6 +1264,98 @@ export class DbSyncService {
     }
     counts.set('ai_cli_configs', aiCount);
 
+    // 16. fundraising_programs (incremental via updatedAt + LWW)
+    const fpWm = getWatermark('fundraising_programs');
+    const programs = await source.fundraisingProgram.findMany({
+      where: fpWm ? { updatedAt: { gte: fpWm } } : undefined,
+    });
+    let fpCount = 0;
+    for (const chunk of chunkArray(programs, this.batchSize)) {
+      for (const row of chunk) {
+        const existing = await target.fundraisingProgram.findUnique({ where: { id: row.id } });
+        if (existing && row.updatedAt.getTime() < existing.updatedAt.getTime()) continue;
+        await target.fundraisingProgram.upsert({
+          where: { id: row.id },
+          update: {
+            name: row.name,
+            category: row.category,
+            description: row.description,
+            targetAmount: row.targetAmount,
+            startDate: row.startDate,
+            endDate: row.endDate,
+            status: row.status,
+            createdByUserId: row.createdByUserId,
+            updatedAt: row.updatedAt,
+          },
+          create: {
+            id: row.id,
+            name: row.name,
+            category: row.category,
+            description: row.description,
+            targetAmount: row.targetAmount,
+            startDate: row.startDate,
+            endDate: row.endDate,
+            status: row.status,
+            createdByUserId: row.createdByUserId,
+            createdAt: row.createdAt,
+            updatedAt: row.updatedAt,
+          },
+        });
+        fpCount++;
+      }
+    }
+    counts.set('fundraising_programs', fpCount);
+
+    // 17. donation_records (incremental via updatedAt + LWW)
+    const drWm = getWatermark('donation_records');
+    const donations = await source.donationRecord.findMany({
+      where: drWm ? { updatedAt: { gte: drWm } } : undefined,
+    });
+    let drCount = 0;
+    for (const chunk of chunkArray(donations, this.batchSize)) {
+      for (const row of chunk) {
+        const existing = await target.donationRecord.findUnique({ where: { id: row.id } });
+        if (existing && row.updatedAt.getTime() < existing.updatedAt.getTime()) continue;
+        await target.donationRecord.upsert({
+          where: { id: row.id },
+          update: {
+            programId: row.programId,
+            canonicalPhone: row.canonicalPhone,
+            donorName: row.donorName,
+            donorSapaan: row.donorSapaan,
+            sourceDeviceId: row.sourceDeviceId,
+            amount: row.amount,
+            donationDate: row.donationDate,
+            paymentMethod: row.paymentMethod,
+            status: row.status,
+            receiptNo: row.receiptNo,
+            notes: row.notes,
+            createdByUserId: row.createdByUserId,
+            updatedAt: row.updatedAt,
+          },
+          create: {
+            id: row.id,
+            programId: row.programId,
+            canonicalPhone: row.canonicalPhone,
+            donorName: row.donorName,
+            donorSapaan: row.donorSapaan,
+            sourceDeviceId: row.sourceDeviceId,
+            amount: row.amount,
+            donationDate: row.donationDate,
+            paymentMethod: row.paymentMethod,
+            status: row.status,
+            receiptNo: row.receiptNo,
+            notes: row.notes,
+            createdByUserId: row.createdByUserId,
+            createdAt: row.createdAt,
+            updatedAt: row.updatedAt,
+          },
+        });
+        drCount++;
+      }
+    }
+    counts.set('donation_records', drCount);
+
     return counts;
   }
 
@@ -1328,6 +1420,10 @@ export class DbSyncService {
   ): Promise<number> {
     const where = { id: { in: ids } };
     switch (table) {
+      case 'donation_records':
+        return (await target.donationRecord.deleteMany({ where })).count;
+      case 'fundraising_programs':
+        return (await target.fundraisingProgram.deleteMany({ where })).count;
       case 'ai_cli_configs':
         return (await target.aiCliConfig.deleteMany({ where })).count;
       case 'message_logs':

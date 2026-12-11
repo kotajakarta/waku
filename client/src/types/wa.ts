@@ -155,14 +155,132 @@ export interface ContactLabelItem {
 
 export type ContactSapaan = 'Bapak' | 'Ibu';
 
+export interface CrmDuplicateSummary {
+  groupCount: number;
+  extraContactCount: number;
+}
+
+export interface CrmImportResult {
+  ok: boolean;
+  created: number;
+  updated: number;
+  skipped: number;
+  duplicateInFile: number;
+  errors: string[];
+}
+
 export interface CrmContactRecord {
   id: string;
   jid: string;
+  canonicalPhone?: string;
+  isDuplicate?: boolean;
+  duplicateCount?: number;
   name: string;
   sapaan?: ContactSapaan | null;
   namaBc?: string | null;
   notes: string | null;
   labels: ContactLabelItem[];
+}
+
+export type FundraisingCategory =
+  | 'Zakat'
+  | 'Infaq'
+  | 'Sedekah'
+  | 'Wakaf'
+  | 'Kemanusiaan'
+  | 'Operasional'
+  | 'Lainnya';
+
+export type FundraisingProgramStatus = 'ACTIVE' | 'COMPLETED' | 'ARCHIVED';
+export type DonationPaymentMethod = 'TRANSFER' | 'QRIS' | 'CASH' | 'EWALLET' | 'LAINNYA';
+export type DonationStatus = 'VERIFIED' | 'PENDING' | 'CANCELLED';
+
+export interface FundraisingProgramItem {
+  id: string;
+  name: string;
+  category: FundraisingCategory | string;
+  description: string | null;
+  targetAmount: number;
+  startDate: string | null;
+  endDate: string | null;
+  status: FundraisingProgramStatus | string;
+  collectedAmount: number;
+  txCount: number;
+  donorCount: number;
+  progressPercent: number;
+  createdAt: string;
+}
+
+export interface DonationRecordItem {
+  id: string;
+  programId: string | null;
+  programName: string | null;
+  programCategory?: string | null;
+  canonicalPhone: string;
+  donorName: string;
+  donorSapaan: ContactSapaan | null;
+  sourceDeviceId?: string | null;
+  amount: number;
+  donationDate: string;
+  paymentMethod: DonationPaymentMethod | string;
+  status: DonationStatus | string;
+  receiptNo: string | null;
+  notes: string | null;
+  createdAt?: string;
+}
+
+export interface FundraisingDashboardData {
+  kpi: {
+    totalAmount: number;
+    transactionCount: number;
+    uniqueDonors: number;
+    averageDonation: number;
+    pendingAmount: number;
+    pendingCount: number;
+    growthPercent: number | null;
+  };
+  trend: Array<{ period: string; totalAmount: number; count: number }>;
+  byProgram: Array<{
+    programId: string;
+    name: string;
+    category: string;
+    status: string;
+    targetAmount: number;
+    collectedAmount: number;
+    progressPercent: number;
+    txCount: number;
+    donorCount: number;
+  }>;
+  byPaymentMethod: Array<{ method: string; totalAmount: number; count: number }>;
+  topDonors: Array<{
+    canonicalPhone: string;
+    donorName: string;
+    donorSapaan: ContactSapaan | null;
+    totalAmount: number;
+    txCount: number;
+    lastDonationDate: string;
+  }>;
+  recentDonations: DonationRecordItem[];
+}
+
+export interface FundraisingDonorItem {
+  canonicalPhone: string;
+  donorName: string;
+  donorSapaan: ContactSapaan | null;
+  totalAmount: number;
+  txCount: number;
+  averageAmount: number;
+  firstDonationDate: string;
+  lastDonationDate: string;
+  daysSinceLast: number;
+  retentionStatus: 'BARU' | 'RUTIN' | 'PASIF';
+}
+
+export interface FundraisingContactLookupItem {
+  canonicalPhone: string;
+  name: string;
+  sapaan: ContactSapaan | null;
+  namaBc: string | null;
 }
 
 export interface ChatTemplateRecord {

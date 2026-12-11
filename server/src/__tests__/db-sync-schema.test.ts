@@ -44,7 +44,7 @@ describe('SQLite Sync Schema, Incremental DDL & Tombstone Extension', () => {
 
     const names = tables.map((t) => t.name).sort();
     expect(names).toEqual(['db_sync_configs', 'sync_states', 'sync_tombstones']);
-    expect(SYNCED_TABLE_NAMES).toHaveLength(15);
+    expect(SYNCED_TABLE_NAMES).toHaveLength(17);
   });
 
   it('records a tombstone when deleting a record via trackedClient.delete', async () => {

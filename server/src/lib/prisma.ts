@@ -21,6 +21,8 @@ export const SYNCED_TABLE_NAMES = [
   'broadcast_blacklists',
   'message_logs',
   'ai_cli_configs',
+  'fundraising_programs',
+  'donation_records',
 ] as const;
 
 export type SyncedTableName = (typeof SYNCED_TABLE_NAMES)[number];
@@ -41,6 +43,8 @@ const MODEL_TO_TABLE_NAME: Record<string, SyncedTableName> = {
   BroadcastBlacklist: 'broadcast_blacklists',
   MessageLog: 'message_logs',
   AiCliConfig: 'ai_cli_configs',
+  FundraisingProgram: 'fundraising_programs',
+  DonationRecord: 'donation_records',
 };
 
 const MODEL_TO_DELEGATE_PROP: Record<string, string> = {
@@ -59,6 +63,8 @@ const MODEL_TO_DELEGATE_PROP: Record<string, string> = {
   BroadcastBlacklist: 'broadcastBlacklist',
   MessageLog: 'messageLog',
   AiCliConfig: 'aiCliConfig',
+  FundraisingProgram: 'fundraisingProgram',
+  DonationRecord: 'donationRecord',
 };
 
 export function isSqliteDatabaseUrl(url = process.env.DATABASE_URL): boolean {
@@ -406,6 +412,42 @@ const SQLITE_SYNC_DDL_STATEMENTS: string[] = [
   );`,
   `CREATE UNIQUE INDEX IF NOT EXISTS "sync_tombstones_table_name_record_id_key" ON "sync_tombstones"("table_name", "record_id");`,
   `CREATE INDEX IF NOT EXISTS "sync_tombstones_deleted_at_idx" ON "sync_tombstones"("deleted_at");`,
+  `CREATE TABLE IF NOT EXISTS "fundraising_programs" (
+    "id" TEXT NOT NULL PRIMARY KEY,
+    "name" TEXT NOT NULL,
+    "category" TEXT NOT NULL DEFAULT 'Infaq',
+    "description" TEXT,
+    "target_amount" REAL NOT NULL DEFAULT 0,
+    "start_date" DATETIME,
+    "end_date" DATETIME,
+    "status" TEXT NOT NULL DEFAULT 'ACTIVE',
+    "created_by_user_id" TEXT NOT NULL,
+    "created_at" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updated_at" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+  );`,
+  `CREATE INDEX IF NOT EXISTS "fundraising_programs_status_idx" ON "fundraising_programs"("status");`,
+  `CREATE TABLE IF NOT EXISTS "donation_records" (
+    "id" TEXT NOT NULL PRIMARY KEY,
+    "program_id" TEXT,
+    "canonical_phone" TEXT NOT NULL,
+    "donor_name" TEXT NOT NULL,
+    "donor_sapaan" TEXT,
+    "source_device_id" TEXT,
+    "amount" REAL NOT NULL,
+    "donation_date" DATETIME NOT NULL,
+    "payment_method" TEXT NOT NULL DEFAULT 'TRANSFER',
+    "status" TEXT NOT NULL DEFAULT 'VERIFIED',
+    "receipt_no" TEXT,
+    "notes" TEXT,
+    "created_by_user_id" TEXT NOT NULL,
+    "created_at" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updated_at" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT "donation_records_program_id_fkey" FOREIGN KEY ("program_id") REFERENCES "fundraising_programs" ("id") ON DELETE SET NULL ON UPDATE CASCADE
+  );`,
+  `CREATE INDEX IF NOT EXISTS "donation_records_donation_date_idx" ON "donation_records"("donation_date");`,
+  `CREATE INDEX IF NOT EXISTS "donation_records_canonical_phone_idx" ON "donation_records"("canonical_phone");`,
+  `CREATE INDEX IF NOT EXISTS "donation_records_program_id_idx" ON "donation_records"("program_id");`,
+  `CREATE INDEX IF NOT EXISTS "donation_records_status_idx" ON "donation_records"("status");`,
 ];
 
 const PG_INCREMENTAL_DDL_STATEMENTS: string[] = [
@@ -443,6 +485,44 @@ const PG_INCREMENTAL_DDL_STATEMENTS: string[] = [
   `ALTER TABLE "saved_contacts" ADD COLUMN IF NOT EXISTS "nama_bc" TEXT;`,
   `ALTER TABLE "saved_contacts" ADD COLUMN IF NOT EXISTS "sapaan" TEXT;`,
   `ALTER TABLE "broadcast_recipients" ADD COLUMN IF NOT EXISTS "sapaan" TEXT;`,
+  `CREATE TABLE IF NOT EXISTS "fundraising_programs" (
+    "id" TEXT NOT NULL,
+    "name" TEXT NOT NULL,
+    "category" TEXT NOT NULL DEFAULT 'Infaq',
+    "description" TEXT,
+    "target_amount" DOUBLE PRECISION NOT NULL DEFAULT 0,
+    "start_date" TIMESTAMP(3),
+    "end_date" TIMESTAMP(3),
+    "status" TEXT NOT NULL DEFAULT 'ACTIVE',
+    "created_by_user_id" TEXT NOT NULL,
+    "created_at" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updated_at" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT "fundraising_programs_pkey" PRIMARY KEY ("id")
+  );`,
+  `CREATE INDEX IF NOT EXISTS "fundraising_programs_status_idx" ON "fundraising_programs"("status");`,
+  `CREATE TABLE IF NOT EXISTS "donation_records" (
+    "id" TEXT NOT NULL,
+    "program_id" TEXT,
+    "canonical_phone" TEXT NOT NULL,
+    "donor_name" TEXT NOT NULL,
+    "donor_sapaan" TEXT,
+    "source_device_id" TEXT,
+    "amount" DOUBLE PRECISION NOT NULL,
+    "donation_date" TIMESTAMP(3) NOT NULL,
+    "payment_method" TEXT NOT NULL DEFAULT 'TRANSFER',
+    "status" TEXT NOT NULL DEFAULT 'VERIFIED',
+    "receipt_no" TEXT,
+    "notes" TEXT,
+    "created_by_user_id" TEXT NOT NULL,
+    "created_at" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updated_at" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT "donation_records_pkey" PRIMARY KEY ("id"),
+    CONSTRAINT "donation_records_program_id_fkey" FOREIGN KEY ("program_id") REFERENCES "fundraising_programs"("id") ON DELETE SET NULL ON UPDATE CASCADE
+  );`,
+  `CREATE INDEX IF NOT EXISTS "donation_records_donation_date_idx" ON "donation_records"("donation_date");`,
+  `CREATE INDEX IF NOT EXISTS "donation_records_canonical_phone_idx" ON "donation_records"("canonical_phone");`,
+  `CREATE INDEX IF NOT EXISTS "donation_records_program_id_idx" ON "donation_records"("program_id");`,
+  `CREATE INDEX IF NOT EXISTS "donation_records_status_idx" ON "donation_records"("status");`,
 ];
 
 const PG_FULL_DDL_STATEMENTS: string[] = [

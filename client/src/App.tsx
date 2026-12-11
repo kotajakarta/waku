@@ -28,6 +28,7 @@ import {
   AlertCircle,
   Database,
   CircleDashed,
+  HeartHandshake,
 } from 'lucide-react';
 import { api, formatJidLabel, getStoredToken, setStoredToken } from './lib/api';
 import {
@@ -48,6 +49,7 @@ import {
 } from './lib/notifications';
 import type {
   ChatItem,
+  ContactSapaan,
   DeviceStatus,
   MessageItem,
   SenderAgentMap,
@@ -67,6 +69,7 @@ import { invalidateAvatarCache } from './components/Avatar';
 import { GowaServersModal } from './components/GowaServersModal';
 import { DbSyncModal } from './components/DbSyncModal';
 import { ContactsCrmModal } from './components/ContactsCrmModal';
+import { FundraisingWorkspace } from './components/fundraising/FundraisingWorkspace';
 import { StatusModal } from './components/StatusModal';
 import { TemplatesModal } from './components/TemplatesModal';
 import { BroadcastModal } from './components/BroadcastModal';
@@ -110,6 +113,12 @@ export function App() {
   const [showServersModal, setShowServersModal] = useState(false);
   const [showDbSyncModal, setShowDbSyncModal] = useState(false);
   const [showCrmModal, setShowCrmModal] = useState(false);
+  const [activeView, setActiveView] = useState<'inbox' | 'fundraising'>('inbox');
+  const [fundraisingPrefill, setFundraisingPrefill] = useState<{
+    name: string;
+    sapaan?: ContactSapaan | null;
+    phone: string;
+  } | null>(null);
   const [showStatusModal, setShowStatusModal] = useState(false);
   const [labelsRefreshKey, setLabelsRefreshKey] = useState(0);
   const [showTemplatesModal, setShowTemplatesModal] = useState(false);
@@ -1345,11 +1354,16 @@ export function App() {
               )}
               <button
                 type="button"
-                onClick={() => setSelectedChat(null)}
+                onClick={() => {
+                  setActiveView('inbox');
+                  setSelectedChat(null);
+                }}
                 title="Kotak Masuk"
-                className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-md text-xs font-medium bg-[var(--primary-soft)] text-[var(--primary)] border border-[var(--primary-border)] cursor-pointer ${
-                  navCollapsed ? 'justify-center' : 'justify-between'
-                }`}
+                className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-md text-xs font-medium transition cursor-pointer ${
+                  activeView === 'inbox'
+                    ? 'bg-[var(--primary-soft)] text-[var(--primary)] border border-[var(--primary-border)]'
+                    : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
+                } ${navCollapsed ? 'justify-center' : 'justify-between'}`}
               >
                 <span className="flex items-center gap-2.5">
                   <Inbox className="h-4 w-4 shrink-0" />
@@ -1360,6 +1374,20 @@ export function App() {
                     {unreadCountTotal}
                   </span>
                 )}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setActiveView('fundraising')}
+                title="Fundraising & Donasi"
+                className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-md text-xs font-medium transition cursor-pointer ${
+                  activeView === 'fundraising'
+                    ? 'bg-[var(--primary-soft)] text-[var(--primary)] border border-[var(--primary-border)]'
+                    : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
+                } ${navCollapsed ? 'justify-center' : ''}`}
+              >
+                <HeartHandshake className="h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                {!navCollapsed && <span>Fundraising</span>}
               </button>
 
               {activeDevice && (
@@ -1559,7 +1587,24 @@ export function App() {
           </button>
         </nav>
 
-        {/* Conversation List + Thread + Right Inspector */}
+        {/* Main Workspace: Fundraising OR Inbox Conversation List + Thread + Inspector */}
+        {activeView === 'fundraising' ? (
+          <FundraisingWorkspace
+            activeDeviceId={activeDevice?.gowaDeviceId ?? null}
+            initialPrefill={fundraisingPrefill}
+            onClearPrefill={() => setFundraisingPrefill(null)}
+            onBackToInbox={() => setActiveView('inbox')}
+            onOpenChatWithPhone={(phone, name) => {
+              const jid = `${phone.replace(/[^\d]/g, '')}@s.whatsapp.net`;
+              setActiveView('inbox');
+              setSelectedChat({
+                jid,
+                name,
+                last_message_time: new Date().toISOString(),
+              });
+            }}
+          />
+        ) : (
         <div className="flex-1 flex min-w-0 h-full">
           <div className={`${liveSelectedChat ? 'hidden md:flex' : 'flex'} w-full md:w-auto h-full`}>
             <ChatSidebar
@@ -1671,6 +1716,7 @@ export function App() {
             </div>
           </div>
         </div>
+        )}
       </div>
 
       {/* Modals */}
@@ -1743,7 +1789,14 @@ export function App() {
             setShowCrmModal(false);
             setLabelsRefreshKey((k) => k + 1);
           }}
-          onStartChat={(chat) => setSelectedChat(chat)}
+          onStartChat={(chat) => {
+            setActiveView('inbox');
+            setSelectedChat(chat);
+          }}
+          onRecordDonation={(contact) => {
+            setFundraisingPrefill(contact);
+            setActiveView('fundraising');
+          }}
           onContactsChanged={() => {
             void fetchChatsAndStatus(true);
             setLabelsRefreshKey((k) => k + 1);

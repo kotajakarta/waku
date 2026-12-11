@@ -1,10 +1,35 @@
 import { Router, type Request, type Response } from 'express';
+import multer from 'multer';
 import { z } from 'zod';
 import type { PrismaClient } from '@prisma/client';
 import { createRequireAuth, createRequireDeviceAccess } from '../middleware/auth.js';
 import type { GowaClient } from '../services/gowaClient.js';
 import type { SseHub } from '../services/sseHub.js';
 import { BroadcastRunner, shuffleArray } from '../services/broadcastService.js';
+import { normalizeCanonicalPhone, toCanonicalWhatsAppJid } from '../lib/phone.js';
+import {
+  buildXlsxBuffer,
+  isValidXlsxMagicBytes,
+  parseXlsxRows,
+} from '../services/excelService.js';
+
+const xlsxUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 5 * 1024 * 1024 },
+});
+
+const CONTACT_XLSX_HEADERS = [
+  'Nama',
+  'Sapaan',
+  'Nama Broadcast',
+  'Nomor WA',
+  'Catatan',
+  'Label',
+];
+
+const deduplicateSchema = z.object({
+  canonicalPhone: z.string().trim().max(30).optional(),
+});
 
 const labelSchema = z.object({
   name: z.string().trim().min(1).max(50),
@@ -102,10 +127,14 @@ const blacklistSchema = z.object({
 });
 
 function normalizeJid(raw: string): string {
-  const trimmed = raw.trim();
-  if (trimmed.includes('@')) return trimmed;
-  const digits = trimmed.replace(/[^\d]/g, '');
-  return digits ? `${digits}@s.whatsapp.net` : trimmed;
+  return toCanonicalWhatsAppJid(raw);
+}
+
+function normalizeSapaanValue(raw: string): 'Bapak' | 'Ibu' | null {
+  const lower = raw.trim().toLowerCase();
+  if (lower === 'bapak' || lower === 'pak' || lower === 'bpk') return 'Bapak';
+  if (lower === 'ibu' || lower === 'bu') return 'Ibu';
+  return null;
 }
 
 export function createCrmRouter(
@@ -281,6 +310,7 @@ export function createCrmRouter(
     async (req: Request, res: Response): Promise<void> => {
       const labelId = typeof req.query.labelId === 'string' ? req.query.labelId.trim() : '';
       const search = typeof req.query.search === 'string' ? req.query.search.trim().toLowerCase() : '';
+      const onlyDuplicates = req.query.onlyDuplicates === 'true';
 
       const savedContacts = await prisma.savedContact.findMany({
         where: {
@@ -293,29 +323,385 @@ export function createCrmRouter(
         orderBy: { name: 'asc' },
       });
 
+      const phoneCounts = new Map<string, number>();
+      for (const c of savedContacts) {
+        const canonical = normalizeCanonicalPhone(c.jid);
+        if (canonical) {
+          phoneCounts.set(canonical, (phoneCounts.get(canonical) ?? 0) + 1);
+        }
+      }
+
+      let groupCount = 0;
+      let extraContactCount = 0;
+      for (const count of phoneCounts.values()) {
+        if (count > 1) {
+          groupCount += 1;
+          extraContactCount += count - 1;
+        }
+      }
+
       const list = savedContacts
-        .map((c) => ({
-          id: c.id,
-          jid: c.jid,
-          name: c.name,
-          sapaan: c.sapaan ?? null,
-          namaBc: c.namaBc ?? null,
-          notes: c.notes,
-          labels: c.labels.map((cl) => ({
-            id: cl.label.id,
-            name: cl.label.name,
-            color: cl.label.color,
-          })),
-        }))
+        .map((c) => {
+          const canonicalPhone = normalizeCanonicalPhone(c.jid);
+          const dupCount = canonicalPhone ? (phoneCounts.get(canonicalPhone) ?? 1) : 1;
+          return {
+            id: c.id,
+            jid: c.jid,
+            canonicalPhone,
+            isDuplicate: dupCount > 1,
+            duplicateCount: dupCount,
+            name: c.name,
+            sapaan: c.sapaan ?? null,
+            namaBc: c.namaBc ?? null,
+            notes: c.notes,
+            labels: c.labels.map((cl) => ({
+              id: cl.label.id,
+              name: cl.label.name,
+              color: cl.label.color,
+            })),
+          };
+        })
+        .filter((c) => (onlyDuplicates ? c.isDuplicate : true))
         .filter((c) =>
           search
             ? c.name.toLowerCase().includes(search) ||
               (c.namaBc ?? '').toLowerCase().includes(search) ||
-              c.jid.toLowerCase().includes(search)
+              c.jid.toLowerCase().includes(search) ||
+              c.canonicalPhone.includes(search)
             : true
         );
 
-      res.json({ contacts: list });
+      res.json({
+        contacts: list,
+        duplicateSummary: { groupCount, extraContactCount },
+      });
+    }
+  );
+
+  router.get(
+    '/:deviceId/crm/contacts/export',
+    requireReadAccess,
+    async (req: Request, res: Response): Promise<void> => {
+      const labelId = typeof req.query.labelId === 'string' ? req.query.labelId.trim() : '';
+      const search = typeof req.query.search === 'string' ? req.query.search.trim().toLowerCase() : '';
+
+      const savedContacts = await prisma.savedContact.findMany({
+        where: {
+          deviceId: req.deviceAccess!.deviceDbId,
+          ...(labelId ? { labels: { some: { labelId } } } : {}),
+        },
+        include: { labels: { include: { label: true } } },
+        orderBy: { name: 'asc' },
+      });
+
+      const filtered = savedContacts.filter((c) => {
+        if (!search) return true;
+        const canonical = normalizeCanonicalPhone(c.jid);
+        return (
+          c.name.toLowerCase().includes(search) ||
+          (c.namaBc ?? '').toLowerCase().includes(search) ||
+          c.jid.toLowerCase().includes(search) ||
+          canonical.includes(search)
+        );
+      });
+
+      const rows = filtered.map((c) => [
+        c.name,
+        c.sapaan ?? '',
+        c.namaBc ?? '',
+        normalizeCanonicalPhone(c.jid) || c.jid.replace(/@.+$/, ''),
+        c.notes ?? '',
+        c.labels.map((cl) => cl.label.name).join(', '),
+      ]);
+
+      const buffer = buildXlsxBuffer('Kontak WAKU', CONTACT_XLSX_HEADERS, rows);
+      const dateStamp = new Date().toISOString().slice(0, 10);
+      res.setHeader(
+        'Content-Type',
+        'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+      );
+      res.setHeader('Content-Disposition', `attachment; filename="kontak-waku-${dateStamp}.xlsx"`);
+      res.send(buffer);
+    }
+  );
+
+  router.get(
+    '/:deviceId/crm/contacts/import-template',
+    requireReadAccess,
+    (_req: Request, res: Response): void => {
+      const buffer = buildXlsxBuffer('Template Kontak', CONTACT_XLSX_HEADERS, [
+        ['Budi - Reseller', 'Bapak', 'Budi Santoso', '6281234567890', 'Donatur tetap', 'Donatur, VIP'],
+      ]);
+      res.setHeader(
+        'Content-Type',
+        'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+      );
+      res.setHeader('Content-Disposition', 'attachment; filename="template-kontak-waku.xlsx"');
+      res.send(buffer);
+    }
+  );
+
+  router.post(
+    '/:deviceId/crm/contacts/import',
+    requireReadAccess,
+    xlsxUpload.single('file'),
+    async (req: Request, res: Response): Promise<void> => {
+      const file = req.file;
+      if (!file || !file.buffer || file.buffer.length === 0) {
+        res.status(400).json({ error: 'File Excel (.xlsx) wajib diunggah' });
+        return;
+      }
+      if (!isValidXlsxMagicBytes(file.buffer)) {
+        res.status(400).json({ error: 'File tidak valid. Pastikan berformat Excel (.xlsx)' });
+        return;
+      }
+
+      let rows: string[][];
+      try {
+        rows = parseXlsxRows(file.buffer, 5000);
+      } catch (err) {
+        res.status(400).json({
+          error: err instanceof Error ? err.message : 'Gagal membaca file Excel (.xlsx)',
+        });
+        return;
+      }
+
+      if (rows.length < 2) {
+        res.status(400).json({ error: 'File Excel kosong atau hanya berisi header' });
+        return;
+      }
+
+      const headers = (rows[0] ?? []).map((h) => h.trim().toLowerCase());
+      const findCol = (aliases: string[]): number =>
+        headers.findIndex((h) => aliases.some((a) => h === a || h.includes(a)));
+
+      const nameCol = findCol(['nama kontak', 'nama', 'name']);
+      const sapaanCol = findCol(['sapaan', 'title', 'panggilan']);
+      const namaBcCol = findCol(['nama broadcast', 'nama_bc', 'namabc', 'bc']);
+      const phoneCol = findCol(['nomor wa', 'nomor', 'no hp', 'no. hp', 'phone', 'hp', 'wa', 'telepon']);
+      const notesCol = findCol(['catatan', 'notes', 'note', 'keterangan']);
+      const labelCol = findCol(['label', 'labels', 'tag']);
+
+      if (phoneCol < 0) {
+        res.status(400).json({
+          error: 'Kolom Nomor WA / Phone tidak ditemukan pada baris header Excel',
+        });
+        return;
+      }
+
+      const deviceDbId = req.deviceAccess!.deviceDbId;
+      const existingContacts = await prisma.savedContact.findMany({
+        where: { deviceId: deviceDbId },
+        include: { labels: { include: { label: true } } },
+      });
+
+      const byCanonical = new Map<string, (typeof existingContacts)[number]>();
+      for (const c of existingContacts) {
+        const canonical = normalizeCanonicalPhone(c.jid);
+        if (canonical && !byCanonical.has(canonical)) {
+          byCanonical.set(canonical, c);
+        }
+      }
+
+      const labelCache = new Map<string, string>();
+      const existingLabels = await prisma.contactLabel.findMany({
+        where: { deviceId: deviceDbId },
+      });
+      for (const l of existingLabels) {
+        labelCache.set(l.name.toLowerCase(), l.id);
+      }
+
+      const seenInFile = new Set<string>();
+      let created = 0;
+      let updated = 0;
+      let skipped = 0;
+      let duplicateInFile = 0;
+      const errors: string[] = [];
+
+      for (let i = 1; i < rows.length; i++) {
+        const row = rows[i] ?? [];
+        const rawPhone = (row[phoneCol] ?? '').trim();
+        const canonical = normalizeCanonicalPhone(rawPhone);
+        if (!canonical || canonical.length < 8) {
+          skipped += 1;
+          if (errors.length < 15) {
+            errors.push(`Baris ${i + 1}: nomor "${rawPhone}" tidak valid`);
+          }
+          continue;
+        }
+        if (seenInFile.has(canonical)) {
+          duplicateInFile += 1;
+          continue;
+        }
+        seenInFile.add(canonical);
+
+        const rawName = (nameCol >= 0 ? row[nameCol] : '')?.trim() || canonical;
+        const parsedSapaan = sapaanCol >= 0 ? normalizeSapaanValue(row[sapaanCol] ?? '') : null;
+        const rawNamaBc = namaBcCol >= 0 ? (row[namaBcCol] ?? '').trim().slice(0, 120) : '';
+        const rawNotes = notesCol >= 0 ? (row[notesCol] ?? '').trim().slice(0, 500) : '';
+        const rawLabels = labelCol >= 0 ? (row[labelCol] ?? '').trim() : '';
+
+        const existing = byCanonical.get(canonical);
+        let contactId: string;
+        if (existing) {
+          await prisma.savedContact.update({
+            where: { id: existing.id },
+            data: {
+              name: rawName.slice(0, 120) || existing.name,
+              ...(parsedSapaan ? { sapaan: parsedSapaan } : {}),
+              ...(rawNamaBc ? { namaBc: rawNamaBc } : {}),
+              ...(rawNotes ? { notes: rawNotes } : {}),
+            },
+          });
+          contactId = existing.id;
+          updated += 1;
+        } else {
+          const jid = `${canonical}@s.whatsapp.net`;
+          const createdContact = await prisma.savedContact.create({
+            data: {
+              deviceId: deviceDbId,
+              jid,
+              name: rawName.slice(0, 120),
+              sapaan: parsedSapaan,
+              namaBc: rawNamaBc || null,
+              notes: rawNotes || null,
+            },
+          });
+          contactId = createdContact.id;
+          created += 1;
+        }
+
+        if (rawLabels) {
+          const labelNames = rawLabels
+            .split(/[,;|]/)
+            .map((s) => s.trim().slice(0, 50))
+            .filter(Boolean);
+          for (const lblName of labelNames) {
+            const key = lblName.toLowerCase();
+            let lblId = labelCache.get(key);
+            if (!lblId) {
+              const upsertedLabel = await prisma.contactLabel.upsert({
+                where: { deviceId_name: { deviceId: deviceDbId, name: lblName } },
+                update: {},
+                create: { deviceId: deviceDbId, name: lblName, color: '#1d4ed8' },
+              });
+              lblId = upsertedLabel.id;
+              labelCache.set(key, lblId);
+            }
+            await prisma.savedContactLabel.upsert({
+              where: { contactId_labelId: { contactId, labelId: lblId } },
+              update: {},
+              create: { contactId, labelId: lblId },
+            });
+          }
+        }
+      }
+
+      res.json({
+        ok: true,
+        created,
+        updated,
+        skipped,
+        duplicateInFile,
+        errors,
+      });
+    }
+  );
+
+  router.post(
+    '/:deviceId/crm/contacts/deduplicate',
+    requireReadAccess,
+    async (req: Request, res: Response): Promise<void> => {
+      const parsed = deduplicateSchema.safeParse(req.body ?? {});
+      if (!parsed.success) {
+        res.status(400).json({ error: 'Parameter deduplikasi tidak valid' });
+        return;
+      }
+
+      const targetCanonical = parsed.data.canonicalPhone
+        ? normalizeCanonicalPhone(parsed.data.canonicalPhone)
+        : '';
+      const deviceDbId = req.deviceAccess!.deviceDbId;
+
+      const allContacts = await prisma.savedContact.findMany({
+        where: { deviceId: deviceDbId },
+        include: { labels: { include: { label: true } } },
+      });
+
+      const groups = new Map<string, typeof allContacts>();
+      for (const c of allContacts) {
+        const canonical = normalizeCanonicalPhone(c.jid);
+        if (!canonical) continue;
+        if (targetCanonical && canonical !== targetCanonical) continue;
+        const arr = groups.get(canonical) ?? [];
+        arr.push(c);
+        groups.set(canonical, arr);
+      }
+
+      let mergedGroups = 0;
+      let removedCount = 0;
+
+      for (const [canonical, items] of groups.entries()) {
+        if (items.length <= 1) continue;
+        const canonicalJid = `${canonical}@s.whatsapp.net`;
+
+        const scoreContact = (c: (typeof items)[number]): number => {
+          let score = 0;
+          if (c.jid === canonicalJid) score += 100;
+          if (c.namaBc?.trim()) score += 10;
+          if (c.sapaan?.trim()) score += 5;
+          if (c.notes?.trim()) score += 3;
+          score += c.labels.length * 2;
+          return score;
+        };
+
+        const sorted = [...items].sort((a, b) => {
+          const diff = scoreContact(b) - scoreContact(a);
+          if (diff !== 0) return diff;
+          return (b.updatedAt?.getTime?.() ?? 0) - (a.updatedAt?.getTime?.() ?? 0);
+        });
+
+        const keeper = sorted[0]!;
+        const duplicates = sorted.slice(1);
+
+        let mergedSapaan = keeper.sapaan;
+        let mergedNamaBc = keeper.namaBc;
+        let mergedNotes = keeper.notes;
+        const labelIdsToAttach = new Set<string>();
+
+        for (const dup of duplicates) {
+          if (!mergedSapaan && dup.sapaan) mergedSapaan = dup.sapaan;
+          if (!mergedNamaBc && dup.namaBc) mergedNamaBc = dup.namaBc;
+          if (!mergedNotes && dup.notes) mergedNotes = dup.notes;
+          for (const cl of dup.labels) {
+            labelIdsToAttach.add(cl.label.id);
+          }
+          await prisma.savedContact.delete({ where: { id: dup.id } });
+          removedCount += 1;
+        }
+
+        for (const lblId of labelIdsToAttach) {
+          await prisma.savedContactLabel.upsert({
+            where: { contactId_labelId: { contactId: keeper.id, labelId: lblId } },
+            update: {},
+            create: { contactId: keeper.id, labelId: lblId },
+          });
+        }
+
+        await prisma.savedContact.update({
+          where: { id: keeper.id },
+          data: {
+            ...(keeper.jid !== canonicalJid ? { jid: canonicalJid } : {}),
+            sapaan: mergedSapaan,
+            namaBc: mergedNamaBc,
+            notes: mergedNotes,
+          },
+        });
+
+        mergedGroups += 1;
+      }
+
+      res.json({ ok: true, mergedGroups, removedCount });
     }
   );
 

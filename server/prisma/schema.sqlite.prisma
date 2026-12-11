@@ -330,3 +330,48 @@ model SyncTombstone {
   @@index([deletedAt])
   @@map("sync_tombstones")
 }
+
+model FundraisingProgram {
+  id              String           @id @default(cuid())
+  name            String
+  category        String           @default("Infaq")
+  description     String?
+  targetAmount    Float            @default(0) @map("target_amount")
+  startDate       DateTime?        @map("start_date")
+  endDate         DateTime?        @map("end_date")
+  status          String           @default("ACTIVE")
+  createdByUserId String           @map("created_by_user_id")
+  createdAt       DateTime         @default(now()) @map("created_at")
+  updatedAt       DateTime         @updatedAt @map("updated_at")
+
+  donations DonationRecord[]
+
+  @@index([status])
+  @@map("fundraising_programs")
+}
+
+model DonationRecord {
+  id              String              @id @default(cuid())
+  programId       String?             @map("program_id")
+  canonicalPhone  String              @map("canonical_phone")
+  donorName       String              @map("donor_name")
+  donorSapaan     String?             @map("donor_sapaan")
+  sourceDeviceId  String?             @map("source_device_id")
+  amount          Float
+  donationDate    DateTime            @map("donation_date")
+  paymentMethod   String              @default("TRANSFER") @map("payment_method")
+  status          String              @default("VERIFIED")
+  receiptNo       String?             @map("receipt_no")
+  notes           String?
+  createdByUserId String              @map("created_by_user_id")
+  createdAt       DateTime            @default(now()) @map("created_at")
+  updatedAt       DateTime            @updatedAt @map("updated_at")
+
+  program FundraisingProgram? @relation(fields: [programId], references: [id], onDelete: SetNull)
+
+  @@index([donationDate])
+  @@index([canonicalPhone])
+  @@index([programId])
+  @@index([status])
+  @@map("donation_records")
+}

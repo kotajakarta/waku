@@ -9,6 +9,7 @@ import { createAuthRouter } from './routes/auth.js';
 import { createAdminRouter } from './routes/admin.js';
 import { createWaRouter } from './routes/wa.js';
 import { createCrmRouter } from './routes/crm.js';
+import { createFundraisingRouter } from './routes/fundraising.js';
 import { createAiRouter } from './routes/ai.js';
 import { createWebhookRouter } from './routes/webhook.js';
 import { createSyncRouter } from './routes/sync.js';
@@ -94,6 +95,7 @@ export function createApp(deps: AppDependencies): Express {
   );
   app.use('/api/wa', createWaRouter(deps.prisma, deps.gowa, sseHub, deps.jwtSecret, mediaCache));
   app.use('/api/wa', createCrmRouter(deps.prisma, deps.gowa, sseHub, deps.jwtSecret));
+  app.use('/api/fundraising', createFundraisingRouter(deps.prisma, deps.jwtSecret));
   app.use('/api/ai', createAiRouter(deps.prisma, deps.jwtSecret, deps.encryptionKey));
   app.use('/api/webhook', createWebhookRouter(sseHub, deps.webhookSecret));
 

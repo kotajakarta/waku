@@ -317,4 +317,120 @@ describe('ContactsCrmModal label editing', () => {
       root.unmount();
     });
   });
+
+  it('displays duplicate badge/banner and triggers deduplication endpoint', async () => {
+    let deduplicated = false;
+    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true);
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? 'GET';
+
+      if (url.includes('/crm/contacts/deduplicate') && method === 'POST') {
+        deduplicated = true;
+        return new Response(JSON.stringify({ ok: true, mergedGroups: 1, removedCount: 1 }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+
+      if (url.includes('/labels') && method === 'GET') {
+        return new Response(JSON.stringify({ labels: [] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+
+      if (url.includes('/crm/contacts')) {
+        return new Response(
+          JSON.stringify({
+            contacts: deduplicated
+              ? [
+                  {
+                    id: 'c-1',
+                    jid: '628111111111@s.whatsapp.net',
+                    canonicalPhone: '628111111111',
+                    isDuplicate: false,
+                    duplicateCount: 1,
+                    name: 'Budi',
+                    sapaan: 'Bapak',
+                    namaBc: 'Budi Santoso',
+                    notes: null,
+                    labels: [],
+                  },
+                ]
+              : [
+                  {
+                    id: 'c-1',
+                    jid: '628111111111@s.whatsapp.net',
+                    canonicalPhone: '628111111111',
+                    isDuplicate: true,
+                    duplicateCount: 2,
+                    name: 'Budi',
+                    sapaan: 'Bapak',
+                    namaBc: 'Budi Santoso',
+                    notes: null,
+                    labels: [],
+                  },
+                  {
+                    id: 'c-2',
+                    jid: '08111111111@s.whatsapp.net',
+                    canonicalPhone: '628111111111',
+                    isDuplicate: true,
+                    duplicateCount: 2,
+                    name: 'Budi Duplikat',
+                    sapaan: null,
+                    namaBc: null,
+                    notes: null,
+                    labels: [],
+                  },
+                ],
+            duplicateSummary: deduplicated
+              ? { groupCount: 0, extraContactCount: 0 }
+              : { groupCount: 1, extraContactCount: 1 },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+
+      return new Response(JSON.stringify({}), { status: 200 });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+
+    await act(async () => {
+      root.render(
+        createElement(ContactsCrmModal, {
+          deviceId: 'dev-main',
+          onClose: vi.fn(),
+          onStartChat: vi.fn(),
+          onContactsChanged: vi.fn(),
+        })
+      );
+    });
+
+    expect(container.textContent).toContain('Import XLSX');
+    expect(container.textContent).toContain('Export XLSX');
+    expect(container.textContent).toContain('Duplikat (x2)');
+
+    const dedupBtn = Array.from(container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('Hapus & Gabung Duplikat')
+    );
+    expect(dedupBtn).not.toBeUndefined();
+
+    await act(async () => {
+      dedupBtn!.click();
+    });
+
+    expect(confirmSpy).toHaveBeenCalledTimes(1);
+    expect(deduplicated).toBe(true);
+    expect(container.textContent).toContain('1 nomor duplikat dihapus');
+
+    await act(async () => {
+      root.unmount();
+    });
+  });
 });

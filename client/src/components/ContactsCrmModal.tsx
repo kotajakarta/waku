@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
 import {
   X,
   Tag,
@@ -12,6 +12,12 @@ import {
   Check,
   UserCheck,
   Pencil,
+  Upload,
+  Download,
+  FileSpreadsheet,
+  AlertTriangle,
+  Sparkles,
+  HeartHandshake,
 } from 'lucide-react';
 import { api, formatJidLabel } from '../lib/api';
 import type {
@@ -20,6 +26,7 @@ import type {
   ContactLabelItem,
   ContactSapaan,
   CrmContactRecord,
+  CrmDuplicateSummary,
 } from '../types/wa';
 
 const LABEL_COLORS = [
@@ -38,6 +45,11 @@ interface ContactsCrmModalProps {
   onClose: () => void;
   onStartChat: (chat: ChatItem) => void;
   onContactsChanged: () => void;
+  onRecordDonation?: (contact: {
+    name: string;
+    sapaan?: ContactSapaan | null;
+    phone: string;
+  }) => void;
 }
 
 export function ContactsCrmModal({
@@ -45,14 +57,24 @@ export function ContactsCrmModal({
   onClose,
   onStartChat,
   onContactsChanged,
+  onRecordDonation,
 }: ContactsCrmModalProps) {
   const [labels, setLabels] = useState<ContactLabelItem[]>([]);
   const [contacts, setContacts] = useState<CrmContactRecord[]>([]);
+  const [duplicateSummary, setDuplicateSummary] = useState<CrmDuplicateSummary>({
+    groupCount: 0,
+    extraContactCount: 0,
+  });
+  const [onlyDuplicates, setOnlyDuplicates] = useState(false);
   const [selectedLabelId, setSelectedLabelId] = useState<string>('');
   const [search, setSearch] = useState('');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
+  const [importingXlsx, setImportingXlsx] = useState(false);
+  const [exportingXlsx, setExportingXlsx] = useState(false);
+  const [deduplicating, setDeduplicating] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   // New label
   const [newLabelName, setNewLabelName] = useState('');
@@ -103,10 +125,12 @@ export function ContactsCrmModal({
         api.listCrmContacts(deviceId, {
           labelId: selectedLabelId || undefined,
           search: search.trim() || undefined,
+          onlyDuplicates: onlyDuplicates || undefined,
         }),
       ]);
       setLabels(lRes.labels);
       setContacts(cRes.contacts);
+      setDuplicateSummary(cRes.duplicateSummary ?? { groupCount: 0, extraContactCount: 0 });
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Gagal memuat kontak & label');
     } finally {
@@ -117,7 +141,80 @@ export function ContactsCrmModal({
   useEffect(() => {
     void loadData();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [deviceId, selectedLabelId, search]);
+  }, [deviceId, selectedLabelId, search, onlyDuplicates]);
+
+  async function handleExportXlsx(): Promise<void> {
+    setExportingXlsx(true);
+    setError('');
+    try {
+      await api.exportCrmContactsXlsx(deviceId, {
+        labelId: selectedLabelId || undefined,
+        search: search.trim() || undefined,
+      });
+      setNotice('File Excel (.xlsx) kontak berhasil diunduh.');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Gagal mengekspor Excel');
+    } finally {
+      setExportingXlsx(false);
+    }
+  }
+
+  async function handleDownloadTemplate(): Promise<void> {
+    setError('');
+    try {
+      await api.downloadCrmContactsTemplate(deviceId);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Gagal mengunduh template Excel');
+    }
+  }
+
+  async function handleImportFileChange(e: ChangeEvent<HTMLInputElement>): Promise<void> {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setImportingXlsx(true);
+    setError('');
+    setNotice('');
+    try {
+      const res = await api.importCrmContactsXlsx(deviceId, file);
+      const parts = [
+        `${res.created} baru`,
+        `${res.updated} diperbarui`,
+        res.duplicateInFile > 0 ? `${res.duplicateInFile} duplikat di file dilewati` : '',
+        res.skipped > 0 ? `${res.skipped} tidak valid` : '',
+      ].filter(Boolean);
+      setNotice(`Import XLSX selesai: ${parts.join(', ')}.`);
+      await loadData();
+      onContactsChanged();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Gagal mengimpor file Excel');
+    } finally {
+      setImportingXlsx(false);
+    }
+  }
+
+  async function handleDeduplicate(canonicalPhone?: string): Promise<void> {
+    const confirmMsg = canonicalPhone
+      ? `Hapus duplikat untuk nomor ${canonicalPhone}? Label, sapaan, nama broadcast, dan catatan akan digabung ke 1 kontak utama.`
+      : `Hapus ${duplicateSummary.extraContactCount} kontak duplikat (${duplicateSummary.groupCount} grup nomor)? Label, sapaan, nama broadcast, dan catatan akan digabung ke kontak utama.`;
+    if (!window.confirm(confirmMsg)) return;
+    setDeduplicating(true);
+    setError('');
+    setNotice('');
+    try {
+      const res = await api.deduplicateCrmContacts(deviceId, canonicalPhone);
+      setNotice(
+        `Deduplikasi selesai: ${res.removedCount} nomor duplikat dihapus (${res.mergedGroups} grup digabung).`
+      );
+      if (!canonicalPhone) setOnlyDuplicates(false);
+      await loadData();
+      onContactsChanged();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Gagal menghapus duplikat nomor');
+    } finally {
+      setDeduplicating(false);
+    }
+  }
 
   // Auto-preselect active label in "Tambah Kontak Baru" form
   useEffect(() => {
@@ -349,18 +446,66 @@ export function ContactsCrmModal({
     <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-[1px] flex items-center justify-center p-4">
       <div className="w-full max-w-5xl rounded-lg bg-[var(--bg-surface)] border border-[var(--border-default)] shadow-2xl flex flex-col h-[88vh]">
         {/* Header */}
-        <div className="px-5 py-3.5 border-b border-[var(--border-default)] flex items-center justify-between shrink-0">
+        <div className="px-5 py-3.5 border-b border-[var(--border-default)] flex flex-wrap items-center justify-between gap-2 shrink-0">
           <div className="flex items-center gap-2">
             <Users className="h-4 w-4 text-[var(--primary)]" />
             <h3 className="text-sm font-semibold">Manajemen Kontak & Pelabelan</h3>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="p-1 rounded-md text-[var(--text-muted)] hover:bg-[var(--bg-hover)] cursor-pointer"
-          >
-            <X className="h-4 w-4" />
-          </button>
+          <div className="flex items-center gap-1.5">
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+              onChange={(e) => void handleImportFileChange(e)}
+              className="hidden"
+              aria-label="Upload file Excel kontak"
+            />
+            <button
+              type="button"
+              onClick={() => void handleDownloadTemplate()}
+              title="Unduh template Excel (.xlsx)"
+              className="px-2.5 py-1.5 rounded-md border border-[var(--border-default)] bg-[var(--bg-subtle)] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <FileSpreadsheet className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">Template</span>
+            </button>
+            <button
+              type="button"
+              disabled={importingXlsx}
+              onClick={() => fileInputRef.current?.click()}
+              title="Import kontak dari file Excel (.xlsx)"
+              className="px-2.5 py-1.5 rounded-md border border-[var(--border-default)] bg-[var(--bg-subtle)] hover:bg-[var(--bg-hover)] text-[var(--text-primary)] text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+            >
+              {importingXlsx ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Upload className="h-3.5 w-3.5 text-[var(--primary)]" />
+              )}
+              <span>Import XLSX</span>
+            </button>
+            <button
+              type="button"
+              disabled={exportingXlsx}
+              onClick={() => void handleExportXlsx()}
+              title="Export kontak ke file Excel (.xlsx)"
+              className="px-2.5 py-1.5 rounded-md border border-[var(--border-default)] bg-[var(--bg-subtle)] hover:bg-[var(--bg-hover)] text-[var(--text-primary)] text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+            >
+              {exportingXlsx ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Download className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
+              )}
+              <span>Export XLSX</span>
+            </button>
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Tutup modal kontak"
+              className="p-1.5 rounded-md text-[var(--text-muted)] hover:bg-[var(--bg-hover)] cursor-pointer"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
         </div>
 
         {error && (
@@ -765,6 +910,45 @@ export function ContactsCrmModal({
               </div>
             </form>
 
+            {/* Duplicate Numbers Banner */}
+            {duplicateSummary.extraContactCount > 0 && (
+              <div className="rounded-lg bg-amber-500/10 border border-amber-500/30 px-3 py-2 flex flex-wrap items-center justify-between gap-2 shrink-0">
+                <div className="flex items-center gap-2 text-xs text-amber-800 dark:text-amber-300">
+                  <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
+                  <span>
+                    Terdeteksi <strong>{duplicateSummary.groupCount}</strong> grup nomor duplikat (
+                    <strong>{duplicateSummary.extraContactCount}</strong> kontak berlebih).
+                  </span>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setOnlyDuplicates((v) => !v)}
+                    className={`px-2.5 py-1 rounded-md text-[11px] font-medium border cursor-pointer transition ${
+                      onlyDuplicates
+                        ? 'bg-amber-600 text-white border-amber-600'
+                        : 'bg-[var(--bg-surface)] text-amber-800 dark:text-amber-300 border-amber-500/40 hover:bg-amber-500/15'
+                    }`}
+                  >
+                    {onlyDuplicates ? 'Tampilkan Semua' : 'Lihat Duplikat Saja'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={deduplicating}
+                    onClick={() => void handleDeduplicate()}
+                    className="px-2.5 py-1 rounded-md bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer disabled:opacity-60"
+                  >
+                    {deduplicating ? (
+                      <Loader2 className="h-3 w-3 animate-spin" />
+                    ) : (
+                      <Sparkles className="h-3 w-3" />
+                    )}
+                    <span>Hapus & Gabung Duplikat</span>
+                  </button>
+                </div>
+              </div>
+            )}
+
             {/* Search */}
             <div className="relative shrink-0">
               <Search className="h-3.5 w-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-[var(--text-muted)]" />
@@ -901,6 +1085,15 @@ export function ContactsCrmModal({
                                 : `Sapaan: ${c.sapaan}`}
                             </span>
                           )}
+                          {c.isDuplicate && (
+                            <span
+                              title="Nomor ini memiliki entri duplikat"
+                              className="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/35 text-[10px] font-semibold inline-flex items-center gap-1"
+                            >
+                              <AlertTriangle className="h-2.5 w-2.5" />
+                              Duplikat (x{c.duplicateCount ?? 2})
+                            </span>
+                          )}
                           <span className="text-[11px] font-mono text-[var(--text-muted)]">
                             {c.jid.replace(/@.+$/, '')}
                           </span>
@@ -933,6 +1126,36 @@ export function ContactsCrmModal({
                       </div>
 
                       <div className="flex items-center gap-1.5 shrink-0">
+                        {c.isDuplicate && c.canonicalPhone && (
+                          <button
+                            type="button"
+                            disabled={deduplicating}
+                            onClick={() => void handleDeduplicate(c.canonicalPhone)}
+                            title={`Hapus duplikat untuk nomor ${c.canonicalPhone}`}
+                            aria-label={`Hapus duplikat ${c.canonicalPhone}`}
+                            className="px-2 py-1.5 rounded-md border border-amber-500/40 bg-amber-500/10 hover:bg-amber-500/20 text-amber-800 dark:text-amber-300 text-[11px] font-medium cursor-pointer disabled:opacity-50"
+                          >
+                            Gabung
+                          </button>
+                        )}
+                        {onRecordDonation && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onRecordDonation({
+                                name: c.namaBc?.trim() || c.name,
+                                sapaan: c.sapaan ?? null,
+                                phone: c.canonicalPhone || c.jid.replace(/@.+$/, ''),
+                              });
+                              onClose();
+                            }}
+                            title={`Catat donasi untuk ${c.name}`}
+                            aria-label={`Catat donasi ${c.name}`}
+                            className="p-1.5 rounded-md border border-emerald-500/35 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-700 dark:text-emerald-400 cursor-pointer"
+                          >
+                            <HeartHandshake className="h-3.5 w-3.5" />
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={() => startEditContact(c)}
