@@ -491,4 +491,61 @@ describe('CRM nama_bc (Nama Broadcast) & Broadcast fallback', () => {
     expect(res.status).toBe(201);
     expect(createdCampaigns[0]!.appendOptOutFooter).toBe(false);
   });
+
+  it('prevents double sapaan across spintax, bold/italic formatting, Pak/Bu variants, and prefixed names', () => {
+    // 1. Spintax containing Bapak/Ibu before {{nama}}
+    const spintaxCase = renderAntiBanMessage(
+      '{Assalamualaikum|Halo} {Bapak/Ibu|Pak/Bu} {{nama}}, semoga {Bapak/Ibu|Pak/Bu} sehat.',
+      {
+        name: 'Budi Santoso',
+        sapaan: 'Bapak',
+        phone: '628111111111',
+        useSpintax: true,
+        useInvisibleChars: false,
+        appendUniqueSuffix: false,
+        appendOptOutFooter: false,
+        recipientIndex: 0,
+      }
+    );
+    expect(spintaxCase).toMatch(/^(Assalamualaikum|Halo) Bapak Budi Santoso, semoga Bapak sehat\.$/);
+
+    // 2. Bold formatting around {{nama}} or Bapak/Ibu
+    const boldCase = renderAntiBanMessage('Yth. Bapak/Ibu *{{nama}}*', {
+      name: 'Siti Aminah',
+      sapaan: 'Ibu',
+      phone: '628222222222',
+      useSpintax: false,
+      useInvisibleChars: false,
+      appendUniqueSuffix: false,
+      appendOptOutFooter: false,
+      recipientIndex: 0,
+    });
+    expect(boldCase).toBe('Yth. *Ibu Siti Aminah*');
+
+    // 3. Name already prefixed with Pak / Bu / Bpk
+    const pakPrefixed = renderAntiBanMessage('Halo {{nama}}', {
+      name: 'Pak Budi',
+      sapaan: 'Bapak',
+      phone: '628111111111',
+      useSpintax: false,
+      useInvisibleChars: false,
+      appendUniqueSuffix: false,
+      appendOptOutFooter: false,
+      recipientIndex: 0,
+    });
+    expect(pakPrefixed).toBe('Halo Pak Budi');
+
+    // 4. Single sapaan word in template before {{nama}}
+    const singleBeforeNama = renderAntiBanMessage('Halo Bapak {{nama}} dan Ibu/Bapak semua', {
+      name: 'Budi',
+      sapaan: 'Bapak',
+      phone: '628111111111',
+      useSpintax: false,
+      useInvisibleChars: false,
+      appendUniqueSuffix: false,
+      appendOptOutFooter: false,
+      recipientIndex: 0,
+    });
+    expect(singleBeforeNama).toBe('Halo Bapak Budi dan Bapak semua');
+  });
 });

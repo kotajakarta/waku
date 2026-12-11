@@ -18,7 +18,8 @@ export interface AntiBanRenderOptions {
 }
 
 function resolveSpintax(text: string): string {
-  return text.replace(/\{([^{}]+)\}/g, (_match, group: string) => {
+  // Only match single-brace spintax groups containing '|' so {{nama}}, {{sapaan}}, {{nomor}} stay untouched
+  return text.replace(/(?<!\{)\{([^{}]+\|[^{}]+)\}(?!\})/g, (_match, group: string) => {
     const options = group.split('|').filter((s) => s.length > 0);
     if (options.length === 0) return '';
     const idx = crypto.randomInt(0, options.length);
@@ -38,28 +39,36 @@ function buildInvisibleFingerprint(index: number): string {
   return out;
 }
 
+const COMBINED_SAPAAN_PATTERN =
+  '(?:(?:bapak|bpk\\.?|bp\\.?|pak)\\s*\\/\\s*(?:ibu|bu)|(?:ibu|bu)\\s*\\/\\s*(?:bapak|bpk\\.?|bp\\.?|pak))';
+const SINGLE_SAPAAN_PATTERN = '(?:bapak|bpk\\.?|bp\\.?|pak|ibu|bu)';
+
 export function renderAntiBanMessage(template: string, opts: AntiBanRenderOptions): string {
   const sapaan = opts.sapaan?.trim() || '';
   const trimmedName = opts.name.trim();
   const baseName = trimmedName || opts.phone;
-  const hasSapaanPlaceholder = /\{\{\s*sapaan\s*\}\}/i.test(template);
+
+  // 1. Resolve spintax FIRST so {Bapak/Ibu|Pak/Bu} before {{nama}} becomes plain text before sapaan cleanup
+  let result = opts.useSpintax ? resolveSpintax(template) : template;
+
+  const hasSapaanPlaceholder = /\{\{\s*sapaan\s*\}\}/i.test(result);
 
   let effectiveName = baseName;
   if (!hasSapaanPlaceholder && sapaan && trimmedName) {
-    const alreadyPrefixed = /^(bapak|ibu)\b/i.test(trimmedName);
+    const alreadyPrefixed = /^(?:bapak|bpk\.?|bp\.?|pak|ibu|bu)\b/i.test(trimmedName);
     effectiveName = alreadyPrefixed ? trimmedName : `${sapaan} ${trimmedName}`;
   }
 
-  let result = template;
   if (sapaan) {
-    // Jika kontak punya sapaan (Bapak/Ibu), hilangkan "Bapak/Ibu" tepat sebelum {{nama}}/{{nama_bc}}/{{sapaan}}
-    // agar tidak dobel, lalu ganti sisa "Bapak/Ibu" di isi pesan dengan sapaan spesifik kontak.
-    result = result
-      .replace(
-        /\b(?:bapak|bpk\.?)\s*\/\s*ibu\s+(?=\{\{\s*(?:sapaan|nama(?:_bc)?)\s*\}\})/gi,
-        ''
-      )
-      .replace(/\b(?:bapak|bpk\.?)\s*\/\s*ibu\b/gi, sapaan);
+    // Remove redundant sapaan (combined like Bapak/Ibu, Pak/Bu, or single like Bapak/Ibu/Pak/Bu)
+    // right before {{sapaan}}, {{nama}}, or {{nama_bc}} (even with WhatsApp bold/italic markers * _ ~)
+    const beforePlaceholderRegex = new RegExp(
+      `(?:[*_~]+)?\\b(?:${COMBINED_SAPAAN_PATTERN}|${SINGLE_SAPAAN_PATTERN})(?:[*_~]+)?\\s+(?=(?:[*_~]+)?\\{\\{\\s*(?:sapaan|nama(?:_bc)?)\\s*\\}\\})`,
+      'gi'
+    );
+    const anyCombinedRegex = new RegExp(`\\b${COMBINED_SAPAAN_PATTERN}\\b`, 'gi');
+
+    result = result.replace(beforePlaceholderRegex, '').replace(anyCombinedRegex, sapaan);
   }
 
   result = result
@@ -67,12 +76,18 @@ export function renderAntiBanMessage(template: string, opts: AntiBanRenderOption
     .replace(/\{\{\s*nama(?:_bc)?\s*\}\}/gi, effectiveName)
     .replace(/\{\{\s*nomor\s*\}\}/gi, opts.phone);
 
-  if (hasSapaanPlaceholder && !sapaan) {
-    result = result.replace(/ {2,}/g, ' ').replace(/^ +/gm, '');
+  if (sapaan) {
+    // Final guard against consecutive duplicate sapaan (e.g. "Bapak Bapak Budi" or "Bapak *Bapak Budi*")
+    const escapedSapaan = sapaan.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const dupSapaanRegex = new RegExp(
+      `\\b${escapedSapaan}\\s+(?=(?:[*_~]+)?${escapedSapaan}\\b)`,
+      'gi'
+    );
+    result = result.replace(dupSapaanRegex, '');
   }
 
-  if (opts.useSpintax) {
-    result = resolveSpintax(result);
+  if (hasSapaanPlaceholder && !sapaan) {
+    result = result.replace(/ {2,}/g, ' ').replace(/^ +/gm, '');
   }
 
   if (opts.appendUniqueSuffix) {
