@@ -6,6 +6,7 @@ import { encryptSecret } from './lib/crypto.js';
 import { createDynamicGowaClient } from './services/gowaManager.js';
 import { DbSyncService } from './services/dbSyncService.js';
 import { DbSyncScheduler } from './services/dbSyncScheduler.js';
+import { recoverInterruptedBroadcasts } from './services/broadcastService.js';
 import { createApp } from './app.js';
 
 function resolveStaticDir(): string | undefined {
@@ -37,6 +38,7 @@ async function bootstrap(): Promise<void> {
   const env = loadEnv();
   const prisma = getPrisma();
   await initDatabase(prisma);
+  await recoverInterruptedBroadcasts(prisma).catch(() => undefined);
 
   // Bootstrap default GOWA server from .env into encrypted PostgreSQL store if none exists
   const existingServers = await prisma.gowaServer.count();

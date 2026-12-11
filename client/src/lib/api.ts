@@ -1141,8 +1141,8 @@ export const api = {
   async controlBroadcast(
     deviceId: string,
     campaignId: string,
-    action: 'pause' | 'resume' | 'cancel'
-  ): Promise<{ ok: boolean }> {
+    action: 'pause' | 'resume' | 'cancel' | 'retry-failed'
+  ): Promise<{ ok: boolean; pendingCount?: number; retriedCount?: number }> {
     return apiFetch(
       `/api/wa/${encodeURIComponent(deviceId)}/broadcasts/${encodeURIComponent(campaignId)}/${action}`,
       { method: 'POST' }

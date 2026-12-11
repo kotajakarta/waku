@@ -135,12 +135,37 @@ export function shuffleArray<T>(items: T[]): T[] {
   return copy;
 }
 
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
+function cancellableSleep(ms: number, signal: AbortSignal): Promise<boolean> {
+  if (signal.aborted) return Promise.resolve(false);
+  return new Promise((resolve) => {
+    const onAbort = (): void => {
+      clearTimeout(timer);
+      resolve(false);
+    };
+    const timer = setTimeout(() => {
+      signal.removeEventListener('abort', onAbort);
+      resolve(true);
+    }, ms);
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+export async function recoverInterruptedBroadcasts(prisma: PrismaClient): Promise<number> {
+  await prisma.broadcastRecipient.updateMany({
+    where: { status: 'SENDING' },
+    data: { status: 'PENDING' },
+  });
+  const res = await prisma.broadcastCampaign.updateMany({
+    where: { status: 'RUNNING' },
+    data: { status: 'PAUSED' },
+  });
+  return res.count;
 }
 
 export class BroadcastRunner {
   private readonly activeFlags = new Map<string, 'RUNNING' | 'PAUSED' | 'CANCELLED'>();
+  private readonly controllers = new Map<string, AbortController>();
+  private readonly runTokens = new Map<string, number>();
 
   constructor(
     private readonly prisma: PrismaClient,
@@ -148,14 +173,26 @@ export class BroadcastRunner {
     private readonly sseHub: SseHub
   ) {}
 
+  public isRunning(campaignId: string): boolean {
+    return this.activeFlags.get(campaignId) === 'RUNNING';
+  }
+
   public start(campaignId: string, gowaDeviceId: string): void {
     if (this.activeFlags.get(campaignId) === 'RUNNING') return;
+    const prevController = this.controllers.get(campaignId);
+    if (prevController) prevController.abort();
+
+    const controller = new AbortController();
+    const runId = (this.runTokens.get(campaignId) ?? 0) + 1;
+    this.runTokens.set(campaignId, runId);
+    this.controllers.set(campaignId, controller);
     this.activeFlags.set(campaignId, 'RUNNING');
-    void this.runLoop(campaignId, gowaDeviceId);
+    void this.runLoop(campaignId, gowaDeviceId, runId, controller.signal);
   }
 
   public async pause(campaignId: string): Promise<void> {
     this.activeFlags.set(campaignId, 'PAUSED');
+    this.controllers.get(campaignId)?.abort();
     await this.prisma.broadcastCampaign.update({
       where: { id: campaignId },
       data: { status: 'PAUSED' },
@@ -164,6 +201,7 @@ export class BroadcastRunner {
 
   public async cancel(campaignId: string): Promise<void> {
     this.activeFlags.set(campaignId, 'CANCELLED');
+    this.controllers.get(campaignId)?.abort();
     await this.prisma.broadcastCampaign.update({
       where: { id: campaignId },
       data: { status: 'CANCELLED', completedAt: new Date() },
@@ -184,7 +222,17 @@ export class BroadcastRunner {
     });
   }
 
-  private async runLoop(campaignId: string, gowaDeviceId: string): Promise<void> {
+  private async runLoop(
+    campaignId: string,
+    gowaDeviceId: string,
+    runId: number,
+    signal: AbortSignal
+  ): Promise<void> {
+    const isStopped = (): boolean =>
+      signal.aborted ||
+      this.runTokens.get(campaignId) !== runId ||
+      this.activeFlags.get(campaignId) !== 'RUNNING';
+
     try {
       const campaign = await this.prisma.broadcastCampaign.findUnique({
         where: { id: campaignId },
@@ -196,14 +244,16 @@ export class BroadcastRunner {
         },
       });
 
-      if (!campaign) {
-        this.activeFlags.delete(campaignId);
+      if (!campaign || isStopped()) {
+        if (this.runTokens.get(campaignId) === runId) {
+          this.activeFlags.delete(campaignId);
+        }
         return;
       }
 
       await this.prisma.broadcastCampaign.update({
         where: { id: campaignId },
-        data: { status: 'RUNNING' },
+        data: { status: 'RUNNING', completedAt: null },
       });
 
       const blacklistedRows = await this.prisma.broadcastBlacklist.findMany({
@@ -223,17 +273,16 @@ export class BroadcastRunner {
       let idx = 0;
 
       for (const recipient of campaign.recipients) {
-        const flag = this.activeFlags.get(campaignId);
-        if (flag === 'PAUSED' || flag === 'CANCELLED') {
+        if (isStopped()) {
           return;
         }
 
         // 1. Quiet Hours guard
         if (campaign.enforceQuietHours) {
           while (!isWithinActiveHours(new Date().getHours(), campaign.activeStartHour, campaign.activeEndHour)) {
-            const currentFlag = this.activeFlags.get(campaignId);
-            if (currentFlag === 'PAUSED' || currentFlag === 'CANCELLED') return;
-            await sleep(60_000);
+            if (isStopped()) return;
+            const woke = await cancellableSleep(60_000, signal);
+            if (!woke || isStopped()) return;
           }
         }
 
@@ -323,11 +372,23 @@ export class BroadcastRunner {
         if (campaign.simulateTyping && typeof this.gowa.sendChatPresence === 'function') {
           try {
             await this.gowa.sendChatPresence(gowaDeviceId, recipient.jid, 'start');
-            await sleep(computeTypingDurationMs(rendered.length));
+            const woke = await cancellableSleep(computeTypingDurationMs(rendered.length), signal);
             await this.gowa.sendChatPresence(gowaDeviceId, recipient.jid, 'stop');
+            if (!woke || isStopped()) return;
           } catch {
             // Non-fatal if presence fails
           }
+        }
+
+        if (isStopped()) return;
+
+        // Atomic claim in DB to guarantee zero duplicate sends even under race conditions
+        const claimed = await this.prisma.broadcastRecipient.updateMany({
+          where: { id: recipient.id, status: 'PENDING' },
+          data: { status: 'SENDING' },
+        });
+        if (claimed.count === 0) {
+          continue;
         }
 
         try {
@@ -389,15 +450,22 @@ export class BroadcastRunner {
               Math.max(campaign.batchSize, campaign.batchSizeMax)
             );
             const pauseMax = Math.max(campaign.batchPauseSec, campaign.batchPauseMaxSec);
-            await sleep(computeRandomDelayMs(campaign.batchPauseSec, pauseMax));
+            const woke = await cancellableSleep(
+              computeRandomDelayMs(campaign.batchPauseSec, pauseMax),
+              signal
+            );
+            if (!woke || isStopped()) return;
           } else {
-            await sleep(computeRandomDelayMs(campaign.minDelaySec, campaign.maxDelaySec));
+            const woke = await cancellableSleep(
+              computeRandomDelayMs(campaign.minDelaySec, campaign.maxDelaySec),
+              signal
+            );
+            if (!woke || isStopped()) return;
           }
         }
       }
 
-      const finalFlag = this.activeFlags.get(campaignId);
-      if (finalFlag === 'RUNNING') {
+      if (!isStopped()) {
         await this.prisma.broadcastCampaign.update({
           where: { id: campaignId },
           data: { status: 'COMPLETED', completedAt: new Date() },
@@ -408,8 +476,11 @@ export class BroadcastRunner {
         });
       }
     } finally {
-      if (this.activeFlags.get(campaignId) === 'RUNNING') {
-        this.activeFlags.delete(campaignId);
+      if (this.runTokens.get(campaignId) === runId) {
+        this.controllers.delete(campaignId);
+        if (this.activeFlags.get(campaignId) === 'RUNNING') {
+          this.activeFlags.delete(campaignId);
+        }
       }
     }
   }

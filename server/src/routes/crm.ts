@@ -1105,8 +1105,52 @@ export function createCrmRouter(
         res.status(404).json({ error: 'Campaign tidak ditemukan' });
         return;
       }
+
+      const pendingCount = await prisma.broadcastRecipient.count({
+        where: { campaignId, status: 'PENDING' },
+      });
+      if (pendingCount === 0) {
+        res.status(400).json({ error: 'Tidak ada sisa penerima yang belum terkirim pada campaign ini' });
+        return;
+      }
+
+      await prisma.broadcastCampaign.update({
+        where: { id: campaignId },
+        data: { status: 'RUNNING', completedAt: null },
+      });
       runner.start(campaignId, req.deviceAccess!.gowaDeviceId);
-      res.json({ ok: true });
+      res.json({ ok: true, pendingCount });
+    }
+  );
+
+  router.post(
+    '/:deviceId/broadcasts/:campaignId/retry-failed',
+    requireSendAccess,
+    async (req: Request, res: Response): Promise<void> => {
+      const campaignId = String(req.params.campaignId ?? '');
+      const existing = await prisma.broadcastCampaign.findFirst({
+        where: { id: campaignId, deviceId: req.deviceAccess!.deviceDbId },
+      });
+      if (!existing) {
+        res.status(404).json({ error: 'Campaign tidak ditemukan' });
+        return;
+      }
+
+      const reset = await prisma.broadcastRecipient.updateMany({
+        where: { campaignId, status: 'FAILED' },
+        data: { status: 'PENDING', errorMessage: null },
+      });
+      if (reset.count === 0) {
+        res.status(400).json({ error: 'Tidak ada penerima gagal untuk dikirim ulang' });
+        return;
+      }
+
+      await prisma.broadcastCampaign.update({
+        where: { id: campaignId },
+        data: { status: 'RUNNING', failedCount: 0, completedAt: null },
+      });
+      runner.start(campaignId, req.deviceAccess!.gowaDeviceId);
+      res.json({ ok: true, retriedCount: reset.count });
     }
   );
 

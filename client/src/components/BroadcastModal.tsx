@@ -202,13 +202,28 @@ export function BroadcastModal({ deviceId, canSend, onClose }: BroadcastModalPro
 
   async function handleControl(
     campaignId: string,
-    action: 'pause' | 'resume' | 'cancel'
+    action: 'pause' | 'resume' | 'cancel' | 'retry-failed'
   ): Promise<void> {
-    await api.controlBroadcast(deviceId, campaignId, action);
-    await loadAll();
-    if (activeDetail?.id === campaignId) {
-      const detail = await api.getBroadcastDetail(deviceId, campaignId);
-      setActiveDetail(detail.campaign);
+    setError('');
+    setNotice('');
+    try {
+      const res = await api.controlBroadcast(deviceId, campaignId, action);
+      if (action === 'pause') {
+        setNotice('Broadcast dijeda. Penerima yang sudah terkirim tidak akan dikirim ulang saat dilanjutkan.');
+      } else if (action === 'cancel') {
+        setNotice('Broadcast dihentikan. Anda tetap dapat melanjutkan sisa penerima yang belum terkirim kapan saja.');
+      } else if (action === 'resume') {
+        setNotice(`Melanjutkan sisa ${res.pendingCount ?? ''} penerima yang belum terkirim.`);
+      } else if (action === 'retry-failed') {
+        setNotice(`Mengirim ulang ${res.retriedCount ?? ''} penerima yang gagal (penerima terkirim tidak diulang).`);
+      }
+      await loadAll();
+      if (activeDetail?.id === campaignId) {
+        const detail = await api.getBroadcastDetail(deviceId, campaignId);
+        setActiveDetail(detail.campaign);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Gagal memperbarui status broadcast');
     }
   }
 
@@ -736,6 +751,7 @@ export function BroadcastModal({ deviceId, canSend, onClose }: BroadcastModalPro
                 campaigns.map((c) => {
                   const skipped = c.skippedCount ?? 0;
                   const processed = c.sentCount + c.failedCount + skipped;
+                  const pending = Math.max(0, c.totalCount - processed);
                   const pct = c.totalCount > 0 ? Math.round((processed / c.totalCount) * 100) : 0;
                   return (
                     <div
@@ -751,12 +767,12 @@ export function BroadcastModal({ deviceId, canSend, onClose }: BroadcastModalPro
                             </span>
                           </div>
                           <div className="text-[11px] text-[var(--text-muted)] tabular-nums mt-0.5">
-                            Terkirim: {c.sentCount}/{c.totalCount} • Dilewati: {skipped} • Gagal:{' '}
-                            {c.failedCount} • Jeda {c.minDelaySec}-{c.maxDelaySec}d
+                            Terkirim: {c.sentCount}/{c.totalCount} • Sisa: {pending} • Dilewati:{' '}
+                            {skipped} • Gagal: {c.failedCount} • Jeda {c.minDelaySec}-{c.maxDelaySec}d
                           </div>
                         </div>
 
-                        <div className="flex items-center gap-1.5">
+                        <div className="flex flex-wrap items-center gap-1.5">
                           {c.status === 'RUNNING' && (
                             <button
                               type="button"
@@ -766,13 +782,24 @@ export function BroadcastModal({ deviceId, canSend, onClose }: BroadcastModalPro
                               <Pause className="h-3 w-3" /> Pause
                             </button>
                           )}
-                          {c.status === 'PAUSED' && (
+                          {(c.status === 'PAUSED' || c.status === 'CANCELLED') && pending > 0 && (
                             <button
                               type="button"
                               onClick={() => void handleControl(c.id, 'resume')}
+                              title="Lanjutkan hanya penerima yang belum terkirim (yang sudah SENT tidak dikirim ulang)"
                               className="px-2.5 py-1 rounded-md bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 text-xs inline-flex items-center gap-1 cursor-pointer"
                             >
-                              <Play className="h-3 w-3" /> Lanjut
+                              <Play className="h-3 w-3" /> Lanjut Sisa ({pending})
+                            </button>
+                          )}
+                          {c.status !== 'RUNNING' && c.failedCount > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => void handleControl(c.id, 'retry-failed')}
+                              title="Kirim ulang khusus penerima yang gagal tanpa mengulang yang sudah terkirim"
+                              className="px-2.5 py-1 rounded-md bg-sky-500/15 text-sky-600 dark:text-sky-400 text-xs inline-flex items-center gap-1 cursor-pointer"
+                            >
+                              <Play className="h-3 w-3" /> Ulangi Gagal ({c.failedCount})
                             </button>
                           )}
                           {(c.status === 'RUNNING' || c.status === 'PAUSED') && (
