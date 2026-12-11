@@ -1138,6 +1138,20 @@ export const api = {
     );
   },
 
+  async updateBroadcast(
+    deviceId: string,
+    campaignId: string,
+    payload: { name?: string; message?: string; appendOptOutFooter?: boolean }
+  ): Promise<{ campaign: BroadcastCampaignRecord }> {
+    return apiFetch(
+      `/api/wa/${encodeURIComponent(deviceId)}/broadcasts/${encodeURIComponent(campaignId)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(payload),
+      }
+    );
+  },
+
   async controlBroadcast(
     deviceId: string,
     campaignId: string,

@@ -122,6 +122,18 @@ const createBroadcastSchema = z.object({
   shuffleRecipients: z.boolean().default(true),
 });
 
+const updateBroadcastSchema = z
+  .object({
+    name: z.string().trim().min(1).max(120).optional(),
+    message: z.string().trim().min(1).max(10000).optional(),
+    appendOptOutFooter: z.boolean().optional(),
+  })
+  .refine(
+    (d) =>
+      d.name !== undefined || d.message !== undefined || d.appendOptOutFooter !== undefined,
+    { message: 'Minimal satu field harus diperbarui' }
+  );
+
 const blacklistSchema = z.object({
   jid: z.string().trim().min(5).max(120),
   reason: z.string().trim().max(250).optional().nullable(),
@@ -1073,6 +1085,46 @@ export function createCrmRouter(
 
       runner.start(campaign.id, req.deviceAccess!.gowaDeviceId);
       res.status(201).json({ campaign });
+    }
+  );
+
+  router.patch(
+    '/:deviceId/broadcasts/:campaignId',
+    requireSendAccess,
+    async (req: Request, res: Response): Promise<void> => {
+      const parsed = updateBroadcastSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: 'Isi pesan broadcast tidak valid' });
+        return;
+      }
+
+      const campaignId = String(req.params.campaignId ?? '');
+      const existing = await prisma.broadcastCampaign.findFirst({
+        where: { id: campaignId, deviceId: req.deviceAccess!.deviceDbId },
+      });
+      if (!existing) {
+        res.status(404).json({ error: 'Campaign tidak ditemukan' });
+        return;
+      }
+
+      if (existing.status === 'RUNNING' || runner.isRunning(campaignId)) {
+        res.status(409).json({
+          error: 'Pause atau Stop campaign terlebih dahulu sebelum mengedit isi pesan',
+        });
+        return;
+      }
+
+      const updated = await prisma.broadcastCampaign.update({
+        where: { id: campaignId },
+        data: {
+          ...(parsed.data.name !== undefined ? { name: parsed.data.name } : {}),
+          ...(parsed.data.message !== undefined ? { message: parsed.data.message } : {}),
+          ...(parsed.data.appendOptOutFooter !== undefined
+            ? { appendOptOutFooter: parsed.data.appendOptOutFooter }
+            : {}),
+        },
+      });
+      res.json({ campaign: updated });
     }
   );
 

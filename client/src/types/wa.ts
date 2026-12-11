@@ -315,6 +315,7 @@ export interface BroadcastCampaignRecord {
   useInvisibleChars: boolean;
   useSpintax: boolean;
   appendUniqueSuffix: boolean;
+  appendOptOutFooter?: boolean;
   validateNumber?: boolean;
   simulateTyping?: boolean;
   dailyLimit?: number;

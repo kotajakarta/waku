@@ -59,6 +59,7 @@ function createMockEnv(sendImpl?: (phone: string) => Promise<Record<string, unkn
   const campaigns: MockCampaign[] = [];
   const recipients: MockRecipient[] = [];
   const sentPhones: string[] = [];
+  const sentMessages: Array<{ phone: string; message: string }> = [];
 
   const prisma = {
     user: {
@@ -170,12 +171,13 @@ function createMockEnv(sendImpl?: (phone: string) => Promise<Record<string, unkn
   const gowa = {
     sendMessage: async (_devId: string, payload: { phone: string; message: string }) => {
       sentPhones.push(payload.phone);
+      sentMessages.push({ phone: payload.phone, message: payload.message });
       if (sendImpl) return sendImpl(payload.phone);
       return { message_id: `msg-${sentPhones.length}` };
     },
   } as unknown as GowaClient;
 
-  return { prisma, gowa, campaigns, recipients, sentPhones };
+  return { prisma, gowa, campaigns, recipients, sentPhones, sentMessages };
 }
 
 function seedCampaign(
@@ -349,5 +351,51 @@ describe('Broadcast Pause/Stop/Resume & Anti-Duplicate Send', () => {
     expect(recipients[0]!.status).toBe('SENT');
     expect(recipients[1]!.status).toBe('PENDING');
     expect(recipients[2]!.status).toBe('PENDING');
+  });
+
+  it('allows editing message of PAUSED/CANCELLED campaign before resume and rejects editing RUNNING campaign', async () => {
+    const { prisma, gowa, campaigns, recipients, sentMessages } = createMockEnv();
+    const c = seedCampaign(campaigns, recipients, {
+      status: 'RUNNING',
+      sentCount: 1,
+      message: 'Pesan Lama {{nama}}',
+    });
+    recipients[0]!.status = 'SENT';
+    recipients[1]!.status = 'SENT';
+    c.sentCount = 2;
+    recipients[2]!.status = 'PENDING';
+
+    const app = express();
+    app.use(cookieParser());
+    app.use(express.json());
+    app.use('/api/wa', createCrmRouter(prisma, gowa, new SseHub(), JWT_SECRET));
+    const token = signAuthToken({ sub: 'u-1', username: 'admin', role: 'ADMIN' }, JWT_SECRET);
+
+    // 1. Reject editing while RUNNING (409)
+    const blockedRes = await request(app)
+      .patch(`/api/wa/gowa-1/broadcasts/${c.id}`)
+      .set('Authorization', `Bearer ${token}`)
+      .send({ message: 'Pesan Baru {{nama}}' });
+    expect(blockedRes.status).toBe(409);
+
+    // 2. Switch to PAUSED, edit message & appendOptOutFooter
+    c.status = 'PAUSED';
+    const editRes = await request(app)
+      .patch(`/api/wa/gowa-1/broadcasts/${c.id}`)
+      .set('Authorization', `Bearer ${token}`)
+      .send({ message: 'Pesan Revisi {{nama}}', appendOptOutFooter: false });
+    expect(editRes.status).toBe(200);
+    expect(editRes.body.campaign.message).toBe('Pesan Revisi {{nama}}');
+
+    // 3. Resume sends ONLY to r-3 with the updated message
+    const resumeRes = await request(app)
+      .post(`/api/wa/gowa-1/broadcasts/${c.id}/resume`)
+      .set('Authorization', `Bearer ${token}`);
+    expect(resumeRes.status).toBe(200);
+    await new Promise((r) => setTimeout(r, 60));
+
+    expect(sentMessages).toEqual([
+      { phone: '628333@s.whatsapp.net', message: 'Pesan Revisi Tiga' },
+    ]);
   });
 });

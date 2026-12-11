@@ -15,6 +15,8 @@ import {
   Trash2,
   Plus,
   SkipForward,
+  Pencil,
+  Check,
 } from 'lucide-react';
 import { api } from '../lib/api';
 import type {
@@ -75,6 +77,12 @@ export function BroadcastModal({ deviceId, canSend, onClose }: BroadcastModalPro
 
   const [submitting, setSubmitting] = useState(false);
   const [aiLoading, setAiLoading] = useState(false);
+
+  // Edit campaign message before resume
+  const [editingCampaignId, setEditingCampaignId] = useState<string | null>(null);
+  const [editCampaignMessage, setEditCampaignMessage] = useState('');
+  const [editCampaignOptOut, setEditCampaignOptOut] = useState(true);
+  const [savingCampaignEdit, setSavingCampaignEdit] = useState(false);
 
   async function loadAll(): Promise<void> {
     setLoading(true);
@@ -197,6 +205,57 @@ export function BroadcastModal({ deviceId, canSend, onClose }: BroadcastModalPro
       setError(err instanceof Error ? err.message : 'Gagal memulai broadcast');
     } finally {
       setSubmitting(false);
+    }
+  }
+
+  function startEditCampaign(c: BroadcastCampaignRecord): void {
+    setEditingCampaignId(c.id);
+    setEditCampaignMessage(c.message);
+    setEditCampaignOptOut(c.appendOptOutFooter !== false);
+    setError('');
+    setNotice('');
+  }
+
+  function cancelEditCampaign(): void {
+    setEditingCampaignId(null);
+    setEditCampaignMessage('');
+  }
+
+  async function handleSaveCampaignEdit(
+    c: BroadcastCampaignRecord,
+    andResume: boolean
+  ): Promise<void> {
+    const trimmed = editCampaignMessage.trim();
+    if (!trimmed) {
+      setError('Isi pesan broadcast tidak boleh kosong.');
+      return;
+    }
+    setSavingCampaignEdit(true);
+    setError('');
+    setNotice('');
+    try {
+      await api.updateBroadcast(deviceId, c.id, {
+        message: trimmed,
+        appendOptOutFooter: editCampaignOptOut,
+      });
+      cancelEditCampaign();
+      if (andResume) {
+        const res = await api.controlBroadcast(deviceId, c.id, 'resume');
+        setNotice(
+          `Pesan diperbarui & melanjutkan sisa ${res.pendingCount ?? ''} penerima yang belum terkirim.`
+        );
+      } else {
+        setNotice('Isi pesan broadcast berhasil diperbarui. Siap dilanjutkan kapan saja.');
+      }
+      await loadAll();
+      if (activeDetail?.id === c.id) {
+        const detail = await api.getBroadcastDetail(deviceId, c.id);
+        setActiveDetail(detail.campaign);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Gagal memperbarui isi pesan broadcast');
+    } finally {
+      setSavingCampaignEdit(false);
     }
   }
 
@@ -782,6 +841,21 @@ export function BroadcastModal({ deviceId, canSend, onClose }: BroadcastModalPro
                               <Pause className="h-3 w-3" /> Pause
                             </button>
                           )}
+                          {(c.status === 'PAUSED' || c.status === 'CANCELLED') &&
+                            (pending > 0 || c.failedCount > 0) && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  editingCampaignId === c.id
+                                    ? cancelEditCampaign()
+                                    : startEditCampaign(c)
+                                }
+                                title="Edit isi pesan sebelum melanjutkan pengiriman sisa"
+                                className="px-2.5 py-1 rounded-md bg-[var(--bg-surface)] border border-[var(--border-default)] hover:bg-[var(--bg-hover)] text-[var(--text-primary)] text-xs inline-flex items-center gap-1 cursor-pointer"
+                              >
+                                <Pencil className="h-3 w-3 text-[var(--primary)]" /> Edit Pesan
+                              </button>
+                            )}
                           {(c.status === 'PAUSED' || c.status === 'CANCELLED') && pending > 0 && (
                             <button
                               type="button"
@@ -830,6 +904,68 @@ export function BroadcastModal({ deviceId, canSend, onClose }: BroadcastModalPro
                           style={{ width: `${pct}%` }}
                         />
                       </div>
+
+                      {editingCampaignId === c.id && (
+                        <div className="pt-2.5 border-t border-[var(--border-default)] space-y-2">
+                          <div className="text-[11px] font-medium text-[var(--primary)]">
+                            Edit Isi Pesan (berlaku untuk sisa penerima yang belum terkirim)
+                          </div>
+                          <textarea
+                            rows={4}
+                            value={editCampaignMessage}
+                            onChange={(e) => setEditCampaignMessage(e.target.value)}
+                            aria-label="Edit isi pesan broadcast"
+                            className="w-full rounded-md bg-[var(--bg-input)] border border-[var(--border-default)] px-3 py-2 text-xs outline-none focus:border-[var(--primary)]"
+                          />
+                          <label className="flex items-center gap-2 text-[11px] text-[var(--text-primary)] cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={editCampaignOptOut}
+                              onChange={(e) => setEditCampaignOptOut(e.target.checked)}
+                            />
+                            <span>
+                              Tambahkan teks opt-out:{' '}
+                              <span className="italic text-[var(--text-secondary)]">
+                                &quot;Abaikan atau &apos;Berhenti&apos; menerima pesan seperti ini.&quot;
+                              </span>
+                            </span>
+                          </label>
+                          <div className="flex flex-wrap items-center justify-end gap-1.5">
+                            <button
+                              type="button"
+                              disabled={savingCampaignEdit}
+                              onClick={cancelEditCampaign}
+                              className="px-2.5 py-1 rounded-md border border-[var(--border-default)] hover:bg-[var(--bg-hover)] text-xs cursor-pointer disabled:opacity-50"
+                            >
+                              Batal
+                            </button>
+                            <button
+                              type="button"
+                              disabled={savingCampaignEdit || !editCampaignMessage.trim()}
+                              onClick={() => void handleSaveCampaignEdit(c, false)}
+                              className="px-3 py-1 rounded-md bg-[var(--primary)] hover:bg-[var(--primary-hover)] text-white text-xs font-medium inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                            >
+                              {savingCampaignEdit ? (
+                                <Loader2 className="h-3 w-3 animate-spin" />
+                              ) : (
+                                <Check className="h-3 w-3" />
+                              )}
+                              <span>Simpan Pesan</span>
+                            </button>
+                            {pending > 0 && canSend && (
+                              <button
+                                type="button"
+                                disabled={savingCampaignEdit || !editCampaignMessage.trim()}
+                                onClick={() => void handleSaveCampaignEdit(c, true)}
+                                className="px-3 py-1 rounded-md bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-medium inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                              >
+                                <Play className="h-3 w-3" />
+                                <span>Simpan &amp; Lanjut Sisa ({pending})</span>
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      )}
 
                       {activeDetail?.id === c.id && activeDetail.recipients && (
                         <div className="pt-2 border-t border-[var(--border-default)] max-h-48 overflow-y-auto space-y-1">
